@@ -14,6 +14,13 @@ const journey = {id:'test', savedAt:'2026-10-28T03:00:00Z', snapshot:'20261020',
   legs:[{train:'C1', from:'北京南', to:'天津', fromCode:'VNP',toCode:'TJP',departure:540,arrival:570}]};
 assert.equal(host.validate(journey).cost, null);
 const plan = {rail_journeys: host.attach({}, journey)};
+assert.match(host.section(plan).split('</summary>')[0], /09:00.*09:30/);
+assert.match(host.dayHtml(plan,1), /C1.*09:00.*09:30/);
+assert.equal(host.dayHtml(plan,2),'');
+const night={start_date:'2026-10-28',rail_journeys:[{...journey,legs:[{...journey.legs[0],departure:1430,arrival:1460}]}]};
+assert.equal(host.dayHtml(night,1),'');
+assert.match(host.dayHtml(night,2),/23:50.*00:20.*\+1天/);
+assert.match(host.dayHtml(night,3),/00:20.*抵达/);
 assert.equal(host.attach(plan, {...journey,id:'new'}).length, 1);
 assert.equal(host.planRows(plan)[0].legs[0].train, 'C1');
 assert.match(host.section(plan, 'final'), /北京/);

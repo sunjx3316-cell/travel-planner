@@ -42,8 +42,8 @@ function markDirty({keepPicked=false}={}){
   if(!ready)return;cancelQuote();stopReplay();requestId++;phase='idle';setBusy(false);result=null;timetable=null;selected=null;quotedResult=null;previewService=false;metro.clear();
   if(!keepPicked&&pickedLegs.length){pickedLegs=[];toast('条件已更改，请按新条件重新选择车次。');}
   $('transfer-notice').hidden=true;document.querySelector('.visual-workspace').classList.remove('has-cross-transfer');
-  $('results').innerHTML='<div class="empty-state"><strong>下一程，由你决定</strong><p>条件已更新，点击查询重新比较路线。</p></div>';
-  $('result-count').textContent='条件已更改';$('journey-panel').hidden=true;$('process-panel').hidden=true;$('alternatives').hidden=true;$('more-prices').hidden=true;renderWaypoints();
+  $('results').innerHTML='<div class="empty-state"><strong>出发条件已更改</strong><p>重新查询后查看方案。</p></div>';
+  $('result-count').textContent='条件已更改';$('view-selection').hidden=true;$('journey-panel').hidden=true;$('process-panel').hidden=true;$('alternatives').hidden=true;$('more-prices').hidden=true;renderWaypoints();
   $('pricing-status').textContent='按日期、区间和席别查询实际票价。';if(!manual)map.setRoute(null);if(selectedCity)inspectCity(selectedCity,null,false);syncURL();
 }
 function formOptions(){
@@ -79,7 +79,14 @@ function bindSuggestions(field){
 for(const id of ['date','time','transfers','train-type'])$(id).addEventListener('change',markDirty);
 $('seat-preference').addEventListener('change',()=>markDirty({keepPicked:true}));
 $('swap').onclick=()=>{[$('origin').value,$('destination').value]=[$('destination').value,$('origin').value];waypoints.reverse();renderWaypoints();markDirty();};
-$('search-form').onsubmit=e=>{e.preventDefault();search();};
+$('search-form').onsubmit=e=>{
+  e.preventDefault();
+  if(search()) {
+    showConditions(false);
+    $('toggle-conditions').focus({preventScroll:true});
+    $('route-choices').scrollTop=0;
+  }
+};
 document.querySelectorAll('[data-from]').forEach(b=>b.onclick=()=>{$('origin').value=b.dataset.from;$('destination').value=b.dataset.to;search();});
 let preferenceTimer;$('value-time').oninput=()=>{$('value-label').textContent=$('value-time').value;clearTimeout(preferenceTimer);preferenceTimer=setTimeout(()=>{if(ready)search();},450);};
 function search(){
@@ -93,13 +100,14 @@ function search(){
   if(manual&&waypoints.length>Number($('transfers').value))$('transfers').value=String(waypoints.length);
   try{if(manual)validateFixedLegs(network,pickedLegs,formOptions());}catch(e){toast(e.message);return;}
   cancelQuote();stopReplay();requestId++;phase='timetable';selected=null;result=null;timetable=null;quotedResult=null;previewService=false;metro.clear();quoteCursor=0;quoteErrors=[];setBusy(true);
-  $('journey-panel').hidden=true;$('alternatives').hidden=true;$('more-prices').hidden=true;map.setRoute(null);map.setExploration(null,manual?waypoints:[]);
+  $('view-selection').hidden=true;$('journey-panel').hidden=true;$('alternatives').hidden=true;$('more-prices').hidden=true;map.setRoute(null);map.setExploration(null,manual?waypoints:[]);
   $('result-count').textContent='正在逐层搜索';$('results').innerHTML='<div class="empty-state"><div class="loading-track"><i></i></div><strong>让每一种连接，都参与比较。</strong><p>从直达到换乘上限，逐层展开可行的车次。</p></div>';
   $('pricing-status').textContent='先搜索时刻，再核对候选区间的真实票价。';
   currentOptions=formOptions();syncURL();document.querySelectorAll('.suggestions').forEach(e=>e.hidden=true);document.querySelectorAll('[role=combobox]').forEach(e=>e.setAttribute('aria-expanded','false'));
   $('scope-note').textContent=`当日出发 · 0–${currentOptions.maxTransfers} 次换乘（含同城跨站）· 总历时 ≤ 48 小时；换乘间隔 30–240 分钟，跨站交通需自行确认。`;
   $('transfer-notice').hidden=true;document.querySelector('.visual-workspace').classList.remove('has-cross-transfer');
   worker.postMessage({type:'plan',id:requestId,options:currentOptions});
+  return true;
 }
 function annotate(route){
   if(!route)return null;
@@ -172,6 +180,7 @@ function selectRoute(kind,{fit=true,route,riskRules}={}){
   $('map-subtitle').textContent=`${network.stops[selected.legs[0].from][1]} → ${network.stops[selected.legs.at(-1).to][1]} · ${fmt(currentOptions.date)}`;
   $('metro-title').textContent=selected.legs.map(l=>l.train).join(' → ');
   const transferHTML=crossNotice(selected.legs);$('transfer-notice').innerHTML=transferHTML;$('transfer-notice').hidden=!transferHTML;document.querySelector('.visual-workspace').classList.toggle('has-cross-transfer',!!transferHTML);
+  $('view-selection').hidden=false;
   const panel=$('journey-panel');panel.hidden=false;
   panel.innerHTML=`<span><strong>${duration(selected.duration)}</strong> · ${selected.transfers?'换乘 '+selected.transfers+' 次':'直达'} · ${selected.verified?'铁路票价 ¥'+price(selected.cost):'票价待核对'}</span><div class="journey-actions"><button id="route-detail">全部经停 / 详情 ↗</button></div>`;
   $('route-detail').onclick=showDetail;metro.setRoute(selected,network);
@@ -198,6 +207,7 @@ async function copyRoute(){
   try{await navigator.clipboard.writeText(lines.join('\n'));toast('完整行程已复制。');}catch{toast('复制未成功，可在详情中选取文字。');}
 }
 function setMode(value){
+  if (value !== manual) $('route-choices').scrollTop=0;
   manual=value;document.body.classList.toggle('manual-mode',manual);$('explorer-panel').hidden=!manual;$('city-workbench').hidden=!manual;map.cityMode=manual;map.onCity=inspectCity;map.draftNodes=[];
   $('planner-tab').setAttribute('aria-pressed',String(!manual));$('explore-tab').setAttribute('aria-pressed',String(manual));
   $('draft-return').hidden=!manual;
@@ -240,7 +250,7 @@ function renderPickedList(){
   const complete=pickedComplete(),first=pickedLegs[0],last=pickedLegs.at(-1);
   $('picked-legs').innerHTML=pickedLegs.map((l,i)=>`<li>${i?crossNotice([pickedLegs[i-1],l]):''}<div class="picked-leg-title"><span>${i+1}</span><strong>${esc(l.train)}</strong><button data-unpick="${i}" aria-label="撤回第 ${i+1} 段及后续车次">撤回${i<pickedLegs.length-1?'此段起':''}</button></div><div class="picked-leg-stations">${esc(network.stops[l.from][1])} <span>→</span> ${esc(network.stops[l.to][1])}</div><div class="picked-leg-times">${clockHTML(l.departure)} → ${clockHTML(l.arrival)}${i?' · 换乘 '+duration(l.departure-pickedLegs[i-1].arrival):''}</div></li>`).join('');
   $('picked-summary').textContent=`已选 ${pickedLegs.length} 段 · 历时 ${duration(last.arrival-first.departure)} · ${complete?'已到达目的地':'已到达 '+network.stops[last.to][1]+'，可从同城车站继续选车'}`;
-  $('continue-picked').hidden=complete;$('complete-picked').textContent=complete?'核对这条行程的票价':'保留已选，推荐后续';
+  $('continue-picked').hidden=complete;$('complete-picked').textContent=complete?'核对票价':'推荐后续';
   $('search-via').textContent='保留已选车次，匹配完整行程 →';
   $('picked-legs').querySelectorAll('[data-unpick]').forEach(b=>b.onclick=()=>{
     pickedLegs=pickedLegs.slice(0,Number(b.dataset.unpick));markDirty({keepPicked:true});continuePicked();toast('已撤回，此段及后续车次可重新选择。');
@@ -272,7 +282,7 @@ function addService(l){
 $('continue-picked').onclick=()=>{renderPickedJourney();continuePicked();};$('complete-picked').onclick=search;
 $('clear-picked').onclick=()=>{pickedLegs=[];markDirty({keepPicked:true});continuePicked();toast('已清空车次，可从出发地重新选择。');};
 function renderDraft(){
-  if(!manual||!network)return;$('transfer-notice').hidden=true;document.querySelector('.visual-workspace').classList.remove('has-cross-transfer');if(pickedLegs.length){renderPickedJourney();return;}$('search-via').textContent='比较经过这些节点的方案 →';const nodes=draftNodes();map.draftNodes=nodes;map.setRoute(null);map.fit(nodes.map(n=>map.stationPoints[n.stations[0]]));map.draw();metro.draft(nodes);$('metro-title').textContent='我的路线草稿';$('view-title').textContent='自由编辑 · 城市节点';$('map-subtitle').textContent=nodes.map(n=>n.name).join(' → ');$('journey-panel').hidden=true;
+  if(!manual||!network)return;$('transfer-notice').hidden=true;document.querySelector('.visual-workspace').classList.remove('has-cross-transfer');if(pickedLegs.length){renderPickedJourney();return;}$('search-via').textContent='比较经过这些节点的方案 →';const nodes=draftNodes();map.draftNodes=nodes;map.setRoute(null);map.fit(nodes.map(n=>map.stationPoints[n.stations[0]]));map.draw();metro.draft(nodes);$('metro-title').textContent='我的路线草稿';$('view-title').textContent='自由编辑 · 城市节点';$('map-subtitle').textContent=nodes.map(n=>n.name).join(' → ');$('view-selection').hidden=true;$('journey-panel').hidden=true;
   const [h,m]=$('time').value.split(':').map(Number);$('segment-checks').innerHTML=nodes.slice(0,-1).map((n,i)=>{const count=directServices(network,{origin:n.stations,destination:nodes[i+1].stations,date:$('date').value.replaceAll('-',''),earliest:h*60+m,trainType:$('train-type').value}).length;return `<button data-segment="${i}"><span>${esc(n.name)} → ${esc(nodes[i+1].name)}</span><small>${count?count+' 个直达区间':'未找到直达'} ↗</small></button>`;}).join('');document.querySelectorAll('[data-segment]').forEach(b=>b.onclick=()=>{const i=Number(b.dataset.segment);inspectCity(nodes[i],nodes[i+1]);});
 }
 function renderCityList(){
@@ -400,26 +410,39 @@ Promise.all([networkReady,loadJSON('./data/map.json'),loadJSON('./data/china.geo
   setupComparison();updateQuerySummary();
   if(manual&&pickedLegs.length){renderPickedJourney();continuePicked();$('results').innerHTML='<div class="empty-state"><strong>已恢复你的自选车次</strong><p>可以继续选下一段，或保留已选车次推荐后续。</p></div>';syncURL();}
   else if (embedded && (!resolve($('origin').value) || !resolve($('destination').value))) {
-    document.body.classList.remove('conditions-collapsed');$('toggle-conditions').setAttribute('aria-expanded','true');$('toggle-conditions').textContent='收起出发条件 ▴';
+    showConditions(true);
     $('results').innerHTML='<div class="empty-state"><strong>先选好起点和目的地</strong><p>生成铁路方案后，可以直接加入旅行的交通清单。</p></div>';
     $('result-count').textContent='填写出发条件后查询';
   } else search();
 }).catch(e=>{$('results').innerHTML=`<div class="error-message">${esc(e.message)}</div>`;});
 
 function updateQuerySummary(){
-  $('query-summary-text').textContent=`${$('origin').value} → ${$('destination').value}  ·  ${$('date').value}  ·  ${$('time').value} 后出发  ·  ${$('transfers').selectedOptions[0]?.textContent||''}`;
+  const start = $('origin').value.trim() || '出发地';
+  const end = $('destination').value.trim() || '目的地';
+  const date = $('date').value;
+  const transfers = $('transfers').selectedOptions[0]?.textContent || '';
+  $('query-summary-text').innerHTML=`<strong>${esc(start)} <span>→</span> ${esc(end)}</strong><small>${esc(date)} · ${esc($('time').value)} 后 · ${esc(transfers)}</small>`;
 }
-$('toggle-conditions').onclick=()=>{
-  const collapsed=document.body.classList.toggle('conditions-collapsed');$('toggle-conditions').textContent=collapsed?'修改出发条件 ▾':'收起出发条件 ▴';$('toggle-conditions').setAttribute('aria-expanded',String(!collapsed));
-};
-$('toggle-metro').onclick=()=>{const expanded=document.body.classList.toggle('metro-expanded');$('toggle-metro').textContent=expanded?'收起线路 ▾':'展开线路 ▴';$('toggle-metro').setAttribute('aria-expanded',String(expanded));};
+function showConditions(open) {
+  document.body.classList.toggle('conditions-collapsed',!open);
+  $('toggle-conditions').textContent=open?'收起条件':'修改条件';
+  $('toggle-conditions').setAttribute('aria-expanded',String(open));
+  if(open){
+    document.querySelector('.plan-saver').open=false;
+    document.querySelector('.sidebar').scrollTop=0;
+  }
+}
+$('toggle-conditions').onclick=()=>showConditions(document.body.classList.contains('conditions-collapsed'));
+$('view-selection').onclick=()=>$('route-preview').scrollIntoView({block:'start'});
+$('back-to-choices').onclick=()=>$('route-choices').scrollIntoView({block:'start'});
+$('toggle-metro').onclick=()=>{const expanded=document.body.classList.toggle('metro-expanded');$('toggle-metro').textContent=expanded?'还原布局':'放大线路';$('toggle-metro').setAttribute('aria-expanded',String(expanded));};
 $('map-focus').onclick=()=>{const focus=document.body.classList.toggle('map-focus');$('map-focus').textContent=focus?'退出专注地图 ⛶':'专注地图 ⛶';$('map-focus').setAttribute('aria-pressed',String(focus));};
 function setupComparison(){
   comparison=initComparison({network,quotes:fareQuotes,toast,
     onFinal:(route,options,rules)=>{selected=route;currentOptions=options;travelRiskRules=rules;publishTravelSelection();},
-    readEditor:()=>{
+    readEditor:(pickedOnly=false)=>{
       const options=formOptions(),complete=selected&&options.destination?.includes(selected.legs.at(-1).to)&&(!previewService||pickedComplete());
-      return {options,route:complete?selected:null,fields:{from:$('origin').value,to:$('destination').value,date:$('date').value,time:$('time').value}};
+      return {options,route:complete&&!pickedOnly?selected:null,fields:{from:$('origin').value,to:$('destination').value,date:$('date').value,time:$('time').value}};
     },
     newEditor:()=>{waypoints=[];pickedLegs=[];selectedCity=null;$('city-inspector').hidden=true;setMode(true);markDirty();renderDraft();},
     loadEditor:(p,options)=>{
@@ -435,7 +458,7 @@ function setupComparison(){
     },
     leave:()=>{
       const backup=comparisonBackup;comparisonBackup=null;setMode(manual);
-      if(backup){({currentOptions,previewService}=backup);if(backup.selected)selectRoute(backup.selectedKind,{route:backup.selected});else if(manual)renderDraft();else{selected=null;map.setRoute(null);metro.clear();$('journey-panel').hidden=true;$('transfer-notice').hidden=true;}}
+      if(backup){({currentOptions,previewService}=backup);if(backup.selected)selectRoute(backup.selectedKind,{route:backup.selected});else if(manual)renderDraft();else{selected=null;map.setRoute(null);metro.clear();$('view-selection').hidden=true;$('journey-panel').hidden=true;$('transfer-notice').hidden=true;}}
     },
     preview:(route,options,name,rules)=>{currentOptions=options;previewService=true;map.cityMode=false;map.focusCity=null;map.setExploration(null,[]);selectRoute('custom',{route,riskRules:rules});$('view-title').textContent=name+' · 方案预览';}
   });

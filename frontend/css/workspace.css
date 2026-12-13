@@ -239,3 +239,67 @@ main.editing #tab-plans.active {padding:0;background:#f5f7f1}
   *,*::before,*::after {transition:none!important;scroll-behavior:auto!important}
 }
 }
+
+@media screen {
+  .loop-actions,.chain-head,.chain-node,.chain-leg,.chain-leg>button:first-child {display:flex;align-items:center;gap:10px}
+  .loop-actions {padding:15px 0 5px}
+  .loop-actions span,.chain-node b,.chain-head b {margin-right:auto}
+  .loop-actions,.chain-node small,.loop-stop small {color:var(--muted);font-size:13px}
+  .loop-actions button,.chain-node button,.chain-leg button {
+    color:var(--primary);background:none;border:0;padding:6px;cursor:pointer
+  }
+  .loop-actions button:disabled,.loop-stop button:disabled,.chain-node button:disabled {opacity:.25;cursor:default}
+  .loop-stop.place-row {gap:8px;padding:10px 0}
+  .loop-stop .place-art {width:52px;height:52px}
+  .chain-node i {display:grid;place-items:center;width:25px;height:25px;flex:none;border-radius:50%;font:600 13px system-ui;color:#fff;background:var(--primary)}
+  .loop-footer {display:grid;grid-template-columns:1fr;z-index:1}
+  .loop-footer .trip-fields {margin:0;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px}
+  .loop-footer button:disabled {opacity:.55}
+  #tab-loops details {font-size:13px;color:var(--muted)}
+  .city-chain {border-top:1px solid var(--border);padding:14px 0;margin-bottom:10px}
+  .chain-head {margin-bottom:9px}
+  .chain-head input {width:auto;font-size:13px;padding:6px 8px}
+  .chain-node button,.chain-leg>button:last-child {font-size:16px}
+  .chain-leg {border-left:2px dotted #bad3c6;margin:2px 0 2px 12px;padding:4px 0 4px 14px}
+  .chain-leg>button:first-child {flex:1;background:#eef5ef;border-radius:9px;text-align:left;padding:9px 12px;font-size:13px}
+  .chain-leg span {flex:1}
+  .chain-leg small {display:block;margin-top:4px}
+  .chain-leg b {font-weight:500;white-space:nowrap}
+  .studio .workshop-day {padding:10px;border-radius:14px;background:#f0f3ee}
+  .studio .workshop-day.selected {background:#e3efe8;border-color:#94bfae}
+  .studio .workshop-drop {min-height:0;margin-top:6px;padding:6px 2px;border:1px solid transparent;background:transparent}
+  .studio .workshop-drop:not(:has(.workshop-card)) {display:flex;align-items:center;justify-content:space-between;padding:9px 10px;border:1px dashed #c5d4c9;background:#ffffff70}
+  .workshop-drop:not(:has(.workshop-card)) .workshop-slot-title {margin:0;color:var(--muted)}
+  .studio .workshop-drop.hovered {border-color:var(--primary);background:#d0e7db}
+  .studio .workshop-card {padding:12px 9px;margin:0 0 5px}
+  .studio .workshop-card:last-child {margin-bottom:0}
+  .studio [data-period=all_day] .workshop-card {background:#fffaf0;border-color:#e6d5b5;min-height:86px}
+  .studio [data-period=all_day] .workshop-slot-title {color:#986124}
+  .studio [data-period=evening] .workshop-slot-title {color:#555b94}
+  .workshop-day-head h4 {margin:0}
+  .studio-edit .workshop-day-head {margin-top:0}
+  .studio-edit .workshop-inspector {padding:0;border:none;background:transparent}
+  .studio-edit .workshop-editor-title {justify-content:flex-end;margin:0}
+  .studio-edit .workshop-settings {padding-top:10px;margin-top:10px}
+  .studio-edit .workshop-checks p {font-size:12px;color:#955615;margin:4px 0}
+  .studio-edit .workshop-add select {min-width:0;flex:1}
+  .day-connection {font-size:12px;margin:9px 0;line-height:1.65;color:#146354;background:#eef8f3;padding:8px 10px;border-radius:8px}
+  .workshop-day .day-connection {background:#fff}
+  .workshop .trip-rail:not(:has(.trip-rail-journey)) {background:none;border:0;padding:0}
+  .workshop .trip-rail:not(:has(.trip-rail-journey)) .trip-rail-heading strong {display:none}
+}
+@media screen {
+  .chain-head label {font-size:12px;color:var(--muted)}
+  .chain-head input {color:var(--text);font:inherit;border:1px solid var(--border);border-radius:8px;background:white}
+  .studio .workshop-card.selected {border-color:var(--primary);box-shadow:0 0 0 1px var(--primary)}
+  .studio .studio-edit {max-height:calc(100dvh - 130px);overflow-y:auto;scrollbar-width:thin}
+  .workshop-day-head .workshop-text-btn {margin-left:auto}
+  @media(max-width:1120px) {.studio .studio-edit {max-height:none;overflow:visible}}
+}
+@media screen {
+  .chain-node select {font:inherit;font-size:13px;background:white;padding:6px;border:1px solid var(--border);border-radius:8px}
+  .chain-leg small {line-height:1.6}
+  @media(max-width:900px) and (min-height:720px) {
+    .map-panel {height:clamp(278px,34dvh,320px)}
+  }
+}

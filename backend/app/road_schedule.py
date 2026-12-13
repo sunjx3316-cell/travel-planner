@@ -1,4 +1,21 @@
 """Conservative offline road-trip budgeting, not a live navigation timetable."""
+from math import ceil
+
+
+def return_stops(order, close_loop):
+    if not close_loop or len(order) < 2:
+        return []
+    # Home is a feeder leg, not part of the circuit. Neither return is a visit.
+    if order[0].get("loop_home"):
+        return [order[1], order[0]]
+    return [order[0]]
+
+
+def drive_speed(local_speed, connector):
+    from .routers.plans import HIGHWAY_KMH
+    return HIGHWAY_KMH if connector else local_speed
+
+
 def schedule_roadtrip(order, style, days, close_loop, details=True):
     from .routers.plans import (_haversine_km, ROAD_FACTOR, _pick_stay, _chunk_foods,
                                BIG_KW, FUN_KW)
@@ -28,7 +45,8 @@ def schedule_roadtrip(order, style, days, close_loop, details=True):
                    "position": current["position"]}
 
     def drive(a, b, closing=False):
-        hours = _haversine_km(a, b) * ROAD_FACTOR / speed
+        connector = a.get("loop_home") or b.get("loop_home")
+        hours = _haversine_km(a, b) * ROAD_FACTOR / drive_speed(speed, connector)
         if hours < .08:
             current["position"] = b
             return
@@ -37,7 +55,12 @@ def schedule_roadtrip(order, style, days, close_loop, details=True):
         if current["items"] and (current["used"] + min(hours, drive_cap) > budget or
                                   current["drive"] + min(hours, drive_cap) > drive_cap):
             flush()
+        parts = max(1, ceil((hours - .001) / drive_cap))
+        phase = "返程" if closing else "去程" if connector else "转场"
+        source = a["city_name"] if a.get("loop_home") else a["name"]
+        target = b["city_name"] if b.get("loop_home") else b["name"]
         remaining = hours
+        part = 0
         while remaining > .001:
             available = min(drive_cap - current["drive"], budget - current["used"])
             if available < .5:
@@ -45,10 +68,18 @@ def schedule_roadtrip(order, style, days, close_loop, details=True):
                 continue
             portion = min(remaining, available)
             arrives = remaining - portion <= .001
-            current["items"].append({"spot": f"{'返程' if closing else '转场'}：{a['name']} → {b['name']}",
+            part += 1
+            label = f"{phase}：{source} → {target}"
+            if parts > 1:
+                if part == 1:
+                    action = source if source.startswith("出发地·") else f"{source}出发"
+                else:
+                    action = f"抵达{target}" if arrives else f"前往{target}"
+                label = f"{phase}：{action} · {part}/{parts}"
+            current["items"].append({"spot": label, "drive_from": a["name"], "drive_to": b["name"],
                 "time": clock_span(current["used"], portion),
                 "why": f"驾驶约 {portion:.1f} 小时，以导航复核；时间段含必要休息",
-                "time_reason": "",
+                "time_reason": "" if arrives else "途中住宿地点待定",
                 "duration_h": round(portion, 1), "kind": "transport"})
             current["used"] += portion
             current["drive"] += portion
@@ -78,8 +109,9 @@ def schedule_roadtrip(order, style, days, close_loop, details=True):
         current["spots"].append(spot)
         current["position"] = spot
         previous = spot
-    if close_loop and len(order) >= 2:
-        drive(previous, order[0], closing=True)
+    for stop in return_stops(order, close_loop):
+        drive(previous, stop, closing=True)
+        previous = stop
     flush()
     required = len(full)
     unscheduled = [dict(item) for day in full[days:] for item in day["items"]]

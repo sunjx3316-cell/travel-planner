@@ -81,7 +81,8 @@ function browseCities() {
 }
 function browseLoops() {
   $('#place-query').value = '';
-  if (mapLevel !== 'china' && mapLevel !== 'loop') renderChinaMap();
+  if (mapLevel !== 'china') renderChinaMap();
+  loopDraft=null;
   renderLoops();
   switchTab('loops');
 }
@@ -106,6 +107,7 @@ function renderCities(province) {
 }
 function searchDestinations(term) {
   if (!term.trim()) return browseCities();
+  if (mapLevel==='loop') renderChinaMap();
   if (state.tab !== 'cities') switchTab('cities');
   explore.request++;
   const {cities,spots,loops} = searchPlaces(term);
@@ -146,12 +148,21 @@ function pickContent(selected,wide) {
 }
 async function togglePlace(button) {
   const id = Number(button.dataset.pick);
+  const add=!state.cart.some(it=>it.spot_id===id);
   button.disabled = true;
+  pendingPicks.set(id,add);
   try {
-    await api(`/api/cart/${id}`,{method:state.cart.some(it=>it.spot_id===id)?'DELETE':'POST'});
+    const city=state.cities.find(c=>c.id===explore.spots.get(id)?.city_id);
+    if (add && city && (mapLevel!=='province'||currentProvince!==city.province)) renderProvinceMap(city.province);
+    else if (mapLevel==='province') renderProvinceSpots(false,add?id:null);
+    await api(`/api/cart/${id}`,{method:add?'POST':'DELETE'});
     await loadCart();
   } catch(e) { flash(e.message); }
-  finally { button.disabled = false; }
+  finally {
+    pendingPicks.delete(id);
+    button.disabled = false;
+    if(mapLevel==='province') renderProvinceSpots();
+  }
 }
 function updateSelection() {
   const n = state.cart.length;
@@ -203,28 +214,69 @@ function backFromDetail() {
   state.detail = null;
   if (tab === 'spots') renderSpots();
   if (tab === 'cart') renderCart();
+  if (tab==='loops' && loopDraft && mapLevel!=='loop') renderLoopMap(loopDraft.loop.name);
   switchTab(tab);
   $('#tab-'+tab).scrollTop = top;
 }
+function selectLoop(i) {
+  const lp=state.loopsCache[i];
+  if (!lp) return;
+  $('#place-query').value='';
+  switchTab('loops');
+  renderLoopMap(lp.name);
+  renderLoopEditor();
+  $('#tab-loops').scrollTop=0;
+}
 function loopCard(lp,i) {
   const image = lp.spots.map(s=>explore.spots.get(s.id)?.image).find(Boolean);
+  const count = loopDrafts.get(lp.name)?.ids.length;
   return `<article class="drive-card">
-    <button class="drive-cover" onclick="renderLoopMap(state.loopsCache[${i}].name)">${thumb(image)}
-      <span><b>${esc(lp.name)}</b><small>${esc(lp.days)} · 查看地图</small></span></button>
-    <p>${esc(lp.desc)}</p>
-    <details><summary>${lp.spots.length} 个候选地点</summary>${lp.spots.map(spotRowHtml).join('')}</details>
-    <button class="btn primary" onclick="addLoopToCart(state.loopsCache[${i}].name)">规划这条环线 ${icon('arrow')}</button>
+    <button class="drive-cover" onclick="selectLoop(${i})">${thumb(image)}
+      <span><b>${esc(lp.name)}</b><small>${esc(lp.days)}</small></span>${icon('arrow')}</button>
+    <p>${esc(lp.desc)}</p><button class="btn primary" onclick="selectLoop(${i})">${count?'继续选点 · 已选 '+count+' 站':'地图选点'} ${icon('arrow')}</button>
   </article>`;
+}
+function loopPick(s,wide=false) {
+  const picked = loopDraft.ids.includes(s.id);
+  return `<button class="pick-place ${wide?'wide':''}" aria-pressed="${picked}" aria-label="${picked?'取消':'选取'}${esc(s.name)}"
+    onclick="toggleLoopStop(${s.id});${wide?'renderDetail()':''}">${icon(picked?'check':'plus')}${wide?(picked?'已选此站':'选入环线'):''}</button>`;
+}
+function renderLoopEditor() {
+  const {loop,ids,days,style,start,first}=loopDraft;
+  const pane=$('#tab-loops'), pts=loopPoints();
+  const top=pane.scrollTop;
+  pane.innerHTML=`<div class="section-title"><button class="prev" onclick="browseLoops()">${icon('back')} 全部环线</button><h2>${esc(loop.name)}</h2></div>
+    <div class="loop-actions"><span>已选 ${ids.length} / ${pts.length} 站</span>
+      <button onclick="changeLoop(d=>d.ids=loopPoints().map(s=>s.id))">全选</button>
+      <button onclick="changeLoop(d=>d.ids=[])" ${ids.length?'':'disabled'}>清空</button></div>
+    ${loop.spots.map(s=>`<div class="place-row loop-stop">
+      <button class="place-link" onclick="openSpot(${s.id})">
+        ${thumb(explore.spots.get(s.id)?.image)}
+        <span><b>${esc(s.name)}</b><small>${esc(s.city_name)}${first===s.id?' · 起点':''}</small></span></button>
+      ${pts.includes(s)?loopPick(s):'<small>暂无坐标</small>'}</div>`).join('')}
+    <div class="generate-bar loop-footer">
+      <div class="trip-fields">
+        <label>从家出发<input list="loop-cities" value="${esc(start)}" placeholder="出发城市（可选）" oninput="loopDraft.start=this.value"></label>
+        <datalist id="loop-cities">${state.cities.map(c=>`<option value="${esc(c.name)}">`).join('')}</datalist>
+        <label>环线起点<select id="loop-first" onchange="changeLoop(d=>d.first=+this.value)" ${ids.length?'':'disabled'}>
+          <option value="" disabled ${first?'':'selected'}>${ids.length?'选择起点':'先选景点'}</option>
+          ${pts.filter(s=>ids.includes(s.id)).map(s=>`<option value="${s.id}" ${first===s.id?'selected':''}>${esc(s.name)}</option>`).join('')}</select></label>
+        <label>天数<select onchange="loopDraft.days=+this.value">${Array.from({length:30},(_,i)=>`<option value="${i+1}" ${days===i+1?'selected':''}>${i+1} 天</option>`).join('')}</select></label>
+        <label>节奏<select onchange="loopDraft.style=this.value">${['轻松','亲子','紧凑'].map(t=>`<option ${style===t?'selected':''}>${t}</option>`).join('')}</select></label>
+      </div>
+      <button class="btn primary" ${ids.length<2||!first?'disabled':''} onclick="generateLoopPlan()">生成路线 ${icon('arrow')}</button></div>`;
+  pane.scrollTop=top;
 }
 async function renderLoops() {
   try {
     state.loopsCache ||= await api('/api/loops');
-    $('#tab-loops').innerHTML = `<div class="section-title"><h2>精选环线</h2><small>按天数筛选候选地点</small></div>` +
+    $('#tab-loops').scrollTop=0;
+    $('#tab-loops').innerHTML = `<div class="section-title"><h2>精选环线</h2></div>` +
       (state.loopsCache.map(loopCard).join('') || '<div class="empty-hint">暂无环线数据</div>');
   } catch(e) { flash(e.message); }
 }
 function goPlanning(tab) {
-  if (tab === 'cart') renderCart();
+  if (tab === 'cart') { if (mapLevel==='loop') renderChinaMap(); renderCart(); }
   if (tab === 'plans') {
     if (state.workbench) renderPlanWorkbench();
     else if (!lastPlans.length) renderSavedPlanLibrary();
