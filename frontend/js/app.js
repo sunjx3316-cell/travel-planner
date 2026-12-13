@@ -394,6 +394,7 @@ function drawAlternativesMap() {
   });
   if (!pts.length) { flash("缺少坐标,无法地图对比"); return; }
   const fit = fitGeoFrom(pts);
+  mapRequest++;
   mapLevel = "alt";
   currentRoutePlan = null;
   $("#map-back").style.display = "block";
@@ -899,7 +900,7 @@ async function addLoopToCart(loopName) {
       await api(`/api/cart/${s.id}`, { method: "POST" });
     }
     await loadCart();
-    planMode = 'roadtrip';
+    setPlanMode('roadtrip');
     const daysMatch = String(lp.days || '').match(/(\d+)\s*[-–]\s*(\d+)/);
     if (daysMatch) state.planDays = Math.min(30, Number(daysMatch[2]));
     renderCart();
@@ -954,6 +955,8 @@ async function removeFromCart(spotId) {
 let planMode = "city";
 
 function setPlanMode(m) {
+  if (m === 'roadtrip' && !state.roadStartCity && !state.roadStartEdited) state.roadStartCity = state.cityStartCity;
+  if (m === 'city' && !state.cityStartCity && !state.cityStartEdited) state.cityStartCity = state.roadStartCity;
   planMode = m;
   renderCart();
 }
@@ -966,7 +969,7 @@ function setCityDays(city, days) {
 }
 
 function cityPlanWorkspaceHtml() {
-  return `<input id="plan-start" list="city-list" value="${esc(state.cityStartCity)}" placeholder="选填" oninput="state.cityStartCity=this.value;state.cityRec=null;$('#city-rec').innerHTML=''">`;
+  return `<input id="plan-start" list="city-list" value="${esc(state.cityStartCity)}" placeholder="选填" oninput="state.cityStartEdited=true;state.cityStartCity=this.value;state.cityRec=null;$('#city-rec').innerHTML=''">`;
 }
 
 function renderCart() {
@@ -989,7 +992,7 @@ function renderCart() {
       <button aria-pressed="${road}" onclick="setPlanMode('roadtrip')">自驾游</button>
     </div>
     <div class="trip-fields">
-      <label>出发地${road ? `<input id="start-city" list="city-list" placeholder="选填" value="${esc(state.roadStartCity)}" oninput="state.roadStartCity=this.value">` : cityPlanWorkspaceHtml()}</label>
+      <label>出发地${road ? `<input id="start-city" list="city-list" placeholder="选填" value="${esc(state.roadStartCity)}" oninput="state.roadStartEdited=true;state.roadStartCity=this.value">` : cityPlanWorkspaceHtml()}</label>
       <datalist id="city-list">${state.cities.map(c=>`<option value="${esc(c.name)}">`).join('')}</datalist>
       <label>游玩天数<select id="days" onchange="syncPlanDays()">${options(30,state.planDays)}</select></label>
       <label>旅行风格<select id="style" onchange="state.planStyle=this.value">${['轻松','紧凑','亲子'].map(s=>`<option ${s===state.planStyle?'selected':''}>${s}</option>`).join('')}</select></label>
@@ -1005,6 +1008,34 @@ function renderCart() {
     </section>`).join('')}
     <div class="generate-bar"><button class="btn" onclick="if(confirm('清空想去清单？'))clearCart()">清空</button>
     <button class="btn primary" onclick="${road?'generateRoadtrip':'generateCityTour'}()">生成${road?'自驾':'旅行'}方案 →</button></div>`;
+}
+
+function planningSnapshot() {
+  return JSON.stringify([planMode,state.cart.map(it=>it.spot_id),state.planDays,state.planStyle,
+    state.cityStartCity,state.roadStartCity,state.closeLoop,state.cityDays,explore.request]);
+}
+
+function finishPlanning(snapshot, title, plans) {
+  if (state.tab !== 'cart' || snapshot !== planningSnapshot() || state.workbench?.storageError) {
+    state.pendingPlans = {title,plans};
+    const progress = $('#planning-progress');
+    progress.hidden = false;
+    progress.innerHTML = '<button onclick="showPendingPlans()">上次提交的方案已生成，点击查看 →</button>';
+    return;
+  }
+  renderPlans(title,plans);
+  if (plans[0]?.route?.length) drawRouteOnMap(plans[0]);
+}
+
+function showPendingPlans() {
+  if (!state.pendingPlans) return;
+  if (state.workbench?.storageError) return flash('请先保存当前草稿，避免丢失编辑');
+  const {title,plans} = state.pendingPlans;
+  state.pendingPlans = null;
+  $('#planning-progress').hidden = true;
+  renderPlans(title,plans);
+  if (plans[0]?.route?.length) drawRouteOnMap(plans[0]);
+  else renderChinaMap();
 }
 
 async function generateCityTour() {
@@ -1029,10 +1060,12 @@ async function generateCityTour() {
     start_city: startCity,
   };
   try {
+    if (state.workbench?.storageError) return flash('请先保存当前草稿，避免丢失编辑');
+    const snapshot = planningSnapshot();
+    const destination = state.cart[0]?.city_name;
     const resp = await api("/api/plans/citytour", { method: "POST", body: JSON.stringify(body) });
-    const plans = resp.map(r => ({...r.plan, departure_city:startCity, destination_city:state.cart[0]?.city_name}));
-    renderPlans("城市之旅", plans);
-    if (plans[0]) drawRouteOnMap(plans[0]);
+    const plans = resp.map(r => withRailCities(r.plan, startCity, destination));
+    finishPlanning(snapshot, "城市之旅", plans);
   } catch (e) {
     flash("生成失败: " + e.message);
   }
@@ -1116,10 +1149,12 @@ async function generateRoadtrip() {
     start_city: startCity,
   };
   try {
+    if (state.workbench?.storageError) return flash('请先保存当前草稿，避免丢失编辑');
+    const snapshot = planningSnapshot();
+    const destination = state.cart[0]?.city_name;
     const resp = await api("/api/plans/roadtrip", { method: "POST", body: JSON.stringify(body) });
-    const plans = resp.map(r => ({...r.plan, departure_city:startCity, destination_city:state.cart[0]?.city_name}));
-    renderPlans("自驾路线", plans);
-    if (plans[0]) drawRouteOnMap(plans[0]);   // 生成后自动画在地图上
+    const plans = resp.map(r => withRailCities(r.plan, startCity, destination));
+    finishPlanning(snapshot, "自驾路线", plans);
   } catch (e) {
     flash("生成失败: " + e.message);
   }
@@ -1237,13 +1272,17 @@ function finalPlan() {
 function openFinalPlanWorkbench() {
   const plan = finalPlan();
   if (!plan) return flash("还没有最终行程");
-  beginWorkbench(plan, null);
+  beginWorkbench(withRailCities(plan), null);
 }
 
 function renderTrip() {
   const pane = $("#tab-trip");
   pane.scrollTop = 0;
   const plan = finalPlan();
+  if (chart) {
+    if (plan?.route?.length && !plan.workshop_changed) drawRouteOnMap(plan);
+    else renderChinaMap();
+  }
   if (!plan) {
     pane.innerHTML = `<div class="empty-hint">还没有确认的行程。<br><button class="btn primary" onclick="goPlanning('cart')">去规划行程 →</button></div>${window.TravelRail?.section() || ''}`;
     return;
@@ -1268,7 +1307,7 @@ function renderTrip() {
 function openSavedPlanWorkbench(index) {
   const saved = savedWorkbenchPlans()[index];
   if (!saved?.plan) return flash("本机方案不存在或已损坏");
-  beginWorkbench(saved.plan, null);
+  beginWorkbench(withRailCities(saved.plan), null);
 }
 
 function renderSavedPlanLibrary() {

@@ -32,3 +32,14 @@ def test_discovery_respects_local_media_and_keeps_unpictured_spots(tmp_path, mon
                 assert places[first]['image'] == f'/api/local-reference-images/{mid}'
             else:
                 assert '/api/local-reference-images/' not in result.text
+
+
+def test_loading_reference_photos_does_not_consume_cart_budget():
+    from backend.app.main import InMemoryRateLimiter, _rate_policy
+
+    limiter = InMemoryRateLimiter()
+    image = _rate_policy("/api/local-reference-images/123")
+    for _ in range(image[1]):
+        assert limiter.allow("local", *image)[0]
+    assert not limiter.allow("local", *image)[0]
+    assert limiter.allow("local", *_rate_policy("/api/cart"))[0]

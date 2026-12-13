@@ -18,16 +18,26 @@ function primaryTab(tab) {
   if (['spots','loops'].includes(tab)) return 'cities';
   return tab === 'plans' ? 'cart' : tab;
 }
+// Route legs survive AI annotations but the editor deliberately invalidates them.
+// Preserve the first intercity pair independently so a time edit cannot lose it.
+function withRailCities(plan, departure = '', fallback = '') {
+  const legs = plan.route || [];
+  const first = legs[0];
+  const legacy = /^出发地[·:：]\s*(.+)$/.exec(first?.from || '');
+  const from = (plan.departure_city || departure || first?.from_city || legacy?.[1] || '').trim();
+  const arrival = legs.find(leg=>leg.to_city && leg.to_city !== from)?.to_city;
+  const dailyCity = plan.daily?.flatMap(day=>day.items || []).find(it=>it.city_name && it.city_name!==from)?.city_name;
+  return {...plan, departure_city:from, destination_city:arrival || dailyCity || plan.destination_city || fallback};
+}
 function railContext(draft, saved) {
   const active = draft || (state.cart.length ? null : saved);
-  const first = active?.daily?.flatMap(day => day.items || []).find(it => it.city_name);
-  const currentStart = planMode === 'roadtrip' ? state.roadStartCity : state.cityStartCity;
-  const start = active ? (active.departure_city || active.route?.[0]?.from?.replace(/^出发地[:：]/, '') || '') : currentStart;
-  const leg = active?.route?.[0];
-  const arrival = leg && (/^出发地[:：]/.test(leg.from) || leg.from_city === start) ? leg.to_city : leg?.from_city;
-  const end = active ? (first?.city_name || arrival || active.destination_city || '') :
-    (planMode === 'city' && state.cityRec?.order?.[0] || state.cart[0]?.city_name || '');
-  return {start:start.trim(), end};
+  if (active) {
+    const pair = withRailCities(active);
+    return {start:pair.departure_city, end:pair.destination_city};
+  }
+  const start = (planMode === 'roadtrip' ? state.roadStartCity : state.cityStartCity).trim();
+  const cities = planMode === 'city' && state.cityRec?.order || state.cart.map(it=>it.city_name);
+  return {start, end:cities.find(city=>city!==start) || ''};
 }
 
 const covers = {桂林:'漓江',西安:'大雁塔',大理:'洱海',北京:'故宫',重庆:'洪崖洞',杭州:'西湖',丽江:'玉龙雪山',上海:'外滩',成都:'大熊猫',厦门:'鼓浪屿',苏州:'拙政园',三亚:'亚龙湾'};
@@ -215,6 +225,9 @@ async function renderLoops() {
 }
 function goPlanning(tab) {
   if (tab === 'cart') renderCart();
-  if (tab === 'plans' && !state.workbench && !lastPlans.length) renderSavedPlanLibrary();
+  if (tab === 'plans') {
+    if (state.workbench) renderPlanWorkbench();
+    else if (!lastPlans.length) renderSavedPlanLibrary();
+  }
   switchTab(tab);
 }

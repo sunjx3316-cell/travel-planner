@@ -61,6 +61,10 @@ def _rate_policy(path: str) -> tuple[str, int, int]:
     """按成本而非仅按 HTTP 方法划分：AI/规划接口比读地图昂贵得多。"""
     if path == "/api/ai/test":
         return "ai-test", 3, 60
+    # Discovery cards load owner-only references lazily. Keep their budget
+    # separate so scrolling through photos cannot block a cart update.
+    if path.startswith("/api/local-reference-images/"):
+        return "local-reference", 180, 60
     if path.startswith("/api/rail/"):
         return "rail", 12, 60
     if path.endswith("/summarize") or path.startswith("/api/plans/"):
