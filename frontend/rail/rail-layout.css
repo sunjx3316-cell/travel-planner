@@ -1,0 +1,180 @@
+/* Search and candidates share the left rail. Map and itinerary have independent rows. */
+body {
+  --pine: #106b55;
+  --line: #e0e8e2;
+  --muted: #61776e;
+  --ink: #173c34;
+  --gutter: clamp(16px, 1.5vw, 24px);
+  font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+}
+body .header {background: #fff; padding-block: 0}
+.header .main-nav {background: transparent; gap: 20px; padding: 0; height: 100%}
+.header .main-nav .nav-tab {
+  color: #5d726a; font-size: 14px; padding: 0 4px; border: 0;
+  border-bottom: 3px solid transparent; border-radius: 0; box-shadow: none; background: none;
+}
+.header .main-nav .nav-tab:is(.active,:hover) {color: var(--pine); border-color: var(--pine); font-weight: 600}
+.header .snapshot {color: var(--muted); font-size: 12px}
+body:not(.map-focus,.comparison-preview) .workspace {grid-template-columns: clamp(342px,29vw,420px) minmax(0,1fr)}
+.workspace > .sidebar {display: flex; flex-direction: column; min-width: 0; background: white}
+:is(.map-focus,.comparison-preview) .workspace > .sidebar {display: none}
+.sidebar-content {min-height: 0; flex: 1; overflow-y: auto; scrollbar-width: thin}
+.sidebar .query-summary {flex: none; padding: 14px var(--gutter); background: #f6faf7; gap: 8px}
+#query-summary-text strong, #query-summary-text small {display: block; overflow: hidden; text-overflow: ellipsis}
+#query-summary-text strong {font-size: 18px; line-height: 1.5; color: var(--ink)}
+#query-summary-text span {font-weight: 400; color: var(--pine); margin: 0 3px}
+#query-summary-text small {font-size: 12px; color: var(--muted); margin-top: 3px}
+#toggle-conditions,.preference-menu summary {
+  padding: 7px 10px; border-radius: 8px; font-weight: 500; font-size: 12px;
+  color: var(--pine); background: #e5f1ea; cursor: pointer; list-style: none;
+}
+body:not(.conditions-collapsed) #query-summary-text > * {display: none}
+body:not(.conditions-collapsed) #query-summary-text::before {content: '出发条件'; font-size: 16px; font-weight: 600; color: var(--ink)}
+body:not(.conditions-collapsed) .sidebar-content {overflow: visible; flex: none}
+.sidebar .query-section {padding: 16px var(--gutter) 20px; background: #f6faf7}
+#search-form {
+  display: grid; grid-template-columns: minmax(0,1.12fr) minmax(0,1fr);
+  gap: 14px 12px; align-items: end;
+}
+#search-form .form-row {display: contents}
+#search-form .station-fields {grid-column: 1/-1; display: grid; grid-template-columns: 1fr 1fr; gap: 44px; min-width: 0}
+#search-form .field-divider, #search-form .seat-select span, #search-form .endpoint {display: none}
+#search-form label {font-size: 12px; color: #4f695f; min-width: 0; order: 0}
+#search-form :is(.input-box,.select-box,.seat-select) {display: flex; gap: 6px}
+#search-form :is(select,input) {
+  font-size: 13px; max-width: none; width: 100%; padding: 7px 8px;
+  border-radius: 8px; border: 1px solid #d6e2db; background: white; color: var(--ink); height: 38px;
+}
+#search-form .station-field {min-width: 0; padding: 0}
+#search-form .station-field input {background: transparent; padding: 0; border: 0; border-bottom: 1px solid #bdcec4; border-radius: 0; font-size: 17px}
+#search-form .station-field input:focus {border-color: var(--pine)}
+#swap {top: 18px; left: calc(50% - 16px); height: 32px; width: 32px; font-size: 19px; border-radius: 50%; color: var(--pine)}
+#search-form .suggestions {top: 100%; min-width: 202px; max-height: 177px; overflow-y: auto}
+#destination-options {right: 0; left: auto}
+#search {gap: 4px; padding: 0 6px; width: 100%; height: 38px; font-size: 13px; justify-content: center; background: var(--pine)}
+#search svg {display: none}
+.sidebar .recommendations {padding: 16px var(--gutter)}
+.result-heading {position: relative; min-height: 32px}
+.result-heading h2 {position: absolute; top: 3px; font-size: 16px; pointer-events: none}
+.preference-menu summary {margin-left: auto; width: fit-content; background: #f2f6f3}
+.preference-menu summary::after, .plan-saver-heading::after {content: '＋'; margin-left: 6px}
+.preference-menu[open] summary::after, .plan-saver[open] .plan-saver-heading::after {content: '−'}
+.preference-menu .preference {color: var(--muted); font-size: 13px}
+#results .route-group {border-radius: 12px; margin: 10px 0}
+#results .route-group summary {padding: 12px; gap: 9px}
+#results .group-icon {width: 28px; height: 28px; font-size: 15px; border-radius: 8px}
+#results .group-title {font-size: 14px}
+#results .group-title small, #results .option-bottom span:last-child {display: none}
+#results .route-option {padding: 11px 13px; border-radius: 9px}
+#results .route-option.selected {background: #eff8f3; border-color: #589e88}
+#results .option-top, #results .option-bottom, #results .option-trains, #results .option-top b {color: #526e61; font-size: 12px}
+#results .option-middle, #results .option-bottom {margin-top: 5px}
+#results .option-trains {margin-top: 2px}
+#results .cross-transfer-note {margin: 6px 0 0; padding: 5px 8px; font-size: 11px; gap: 3px}
+#results .cross-transfer-note small {display: none}
+#result-count {display: block; margin: 8px 0; font-size: 12px; color: var(--muted)}
+.workspace .sidebar .plan-saver {flex: none; padding: 0 var(--gutter); background: #f6faf7; border: 0; border-top: 1px solid var(--line)}
+.plan-saver .plan-saver-heading {justify-content: flex-start; margin: 0; min-height: 49px; color: var(--pine); cursor: pointer}
+.plan-saver .plan-saver-heading small {font-size: 11px; color: var(--muted)}
+.plan-saver .plan-saver-heading::after {margin-left: auto}
+.plan-saver #open-comparison {margin-bottom: 14px}
+.sidebar .plan-saver :is(label,button) {font-size: 12px}
+
+/* The preview scrolls only when the viewport is too short for both panes.
+   The route panel always reserves its own height, including cross-station warnings. */
+#route-preview {
+  position: relative; isolation: isolate; min-height: 0; height: auto;
+  grid-template-rows: minmax(205px,1fr) auto;
+  overflow: auto; scrollbar-width: thin;
+}
+#route-preview .map-stage {min-height: 0; min-width: 0; grid-row: 1}
+#route-preview .map-toolbar {
+  position: absolute; inset: 14px 16px auto; z-index: 4; padding: 0; justify-content: flex-end;
+  background: none; border: none; pointer-events: none;
+}
+#route-preview .map-toolbar > div, #route-preview .map-stats, #route-preview .map-caption {display: none}
+#route-preview .map-toolbar button, #route-preview .map-legend, #route-preview .map-tools {
+  pointer-events: auto; border-radius: 9px; background: #fffffff5; box-shadow: 0 2px 10px #183c3012;
+  border: 1px solid #dae4dd; color: #375e52; font-size: 12px;
+}
+#route-preview .map-toolbar button {padding: 8px 12px}
+#route-preview .map-legend {left: 16px; top: 14px; padding: 8px 12px}
+.map-legend label {cursor: pointer; display: flex; align-items: center; gap: 2px}
+.map-legend label input {width: 13px; height: 13px}
+#route-preview .map-tools {top: auto; right: 16px; bottom: 16px}
+#route-preview .map-tools button {font-size: 17px; width: 36px; height: 34px}
+#route-preview .map-tools #reset-map {font-size: 12px}
+#route-panel {
+  grid-row: 2; min-width: 0; max-height: none; overflow: visible; background: white;
+  padding: 16px var(--gutter) 12px;
+}
+#route-panel .metro-heading {flex-wrap: wrap; gap: 8px}
+#route-panel .metro-controls {gap: 6px; flex-wrap: wrap}
+#route-panel .metro-heading h2 {font-size: 16px; max-width: none; font-weight: 600; margin: 0}
+#route-panel .metro-controls button {font-size: 12px; padding: 8px 11px; background: #edf4ef; color: #2f5e50}
+#route-panel #metro-play {background: var(--pine); color: white}
+#route-panel .metro-track {margin-top: 10px}
+#route-panel .metro-stop strong {font-size: 13px}
+#route-panel .metro-stop small {font-size: 11px}
+#route-panel #transfer-notice .cross-transfer-note {margin-top: 10px; font-size: 12px}
+#route-panel .journey-panel {font-size: 12px; padding-top: 8px; flex-wrap: wrap; gap: 4px}
+#route-panel .journey-panel button {font-size: 12px}
+.map-focus #route-preview {grid-template-rows: minmax(205px,1fr)}
+.mobile-map {display: none}
+@media(min-width:701px) {
+  .metro-expanded:not(.map-focus) #route-preview {grid-template-rows: minmax(0,1fr)}
+  .metro-expanded:not(.map-focus) #route-preview :is(.map-toolbar,.map-stage) {display: none}
+  .metro-expanded:not(.map-focus) #route-panel {
+    grid-row: 1; display: flex; flex-direction: column; justify-content: safe center;
+    padding: clamp(18px,3vw,48px); overflow: auto; gap: 10px;
+  }
+  .metro-expanded #route-panel > * {flex-shrink: 0}
+  .metro-expanded #route-panel .metro-stop strong {font-size: 16px}
+  .metro-expanded #route-panel .metro-stop small {font-size: 13px}
+  .metro-expanded #route-panel .metro-heading h2 {font-size: 20px}
+}
+@media(max-height:590px), (max-width:950px) {
+  #route-panel {padding: 10px 16px 7px}
+  #route-panel .metro-track {margin-top: 4px}
+  #route-panel #transfer-notice .cross-transfer-note {margin-top: 6px}
+  #route-panel .metro-controls span {display: none}
+  #route-panel .metro-controls button {padding: 6px 9px}
+  #route-panel .journey-panel {padding-top: 3px}
+  #route-preview .map-tools {flex-direction: row; bottom: 10px}
+}
+@media(max-width:700px) {
+  .travel-embedded .header .main-nav {gap: 10px}
+  .travel-embedded .header .main-nav .nav-tab {font-size: 13px; padding: 0 4px}
+  .travel-embedded .comparison-navigation {top: 48px}
+  .sidebar-content {flex: none; overflow: visible; scroll-margin-top: 50px}
+  .workspace > .sidebar {overflow: visible; flex: none}
+  #route-preview {grid-template-rows: clamp(285px,45dvh,435px) auto; scroll-margin-top: 48px}
+  .map-focus #route-preview {height: calc(100dvh - 48px)}
+  body:not(.comparison-preview,.map-focus) .mobile-map:not([hidden]) {display: block}
+  #view-selection {width: 100%; padding: 10px; background: #e7f3ec; color: var(--pine); margin: 10px 0}
+  #route-preview .map-toolbar {inset: 10px 10px auto; gap: 5px}
+  #route-preview .map-legend {left: 10px; top: auto; bottom: 50px; gap: 7px}
+  #route-preview .map-toolbar button {padding: 7px}
+  #route-panel .metro-controls button {font-size: 11px}
+  #route-panel .metro-stop {min-width: 72px; width: 72px}
+  #route-panel .metro-link {min-width: 80px}
+  #route-panel .metro-link.cross-station {min-width: 125px}
+  #route-panel .metro-heading h2 {font-size: 14px}
+}
+#route-preview .map-toolbar #draft-return {margin-left:0}
+#explorer-panel .eyebrow, #explorer-panel > small {display:none}
+#explorer-panel .explorer-top {float:right}
+#explorer-panel .explorer-top button {font-size:12px}
+#explorer-panel h3 {font-size:16px;margin-top:0}
+#explorer-panel>p {font-size:12px;margin-bottom:14px}
+#explorer-panel .hub-disclosure summary {font-size:12px}
+#search-form .station-field {border-right:0}
+#query-section {position:relative;z-index:2}
+@media(max-width:700px) {
+  #route-preview .map-toolbar #map-focus {margin-left:auto}
+  #route-preview .map-toolbar #back-to-choices {margin-right:auto}
+  #route-preview .map-toolbar {flex-wrap:wrap}
+}
+.picked-journey .picked-actions {display:grid;grid-template-columns:1fr 1fr}
+.picked-actions #continue-picked {grid-column:1 / -1}
+.picked-actions #save-picked {background:var(--pine);color:white;font-size:13px}

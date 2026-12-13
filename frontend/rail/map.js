@@ -159,7 +159,6 @@ export class RailMap {
       c.beginPath();c.arc(...point,8/s,0,Math.PI*2);c.fillStyle=cross?'#b65a17':'#193c35';c.fill();c.strokeStyle='#fff';c.lineWidth=3/s;c.stroke();
       c.beginPath();c.arc(...point,14/s,0,Math.PI*2);c.strokeStyle='#193c3535';c.lineWidth=3/s;c.stroke();c.restore();
     }
-    c.font='10px ui-monospace,monospace';c.fillStyle='#8b9e92';c.textBaseline='alphabetic';c.fillText('73°E',18,this.h-19);c.fillText('WGS 84',this.w-70,this.h-19);
     this.stats.frames++;
   }
   drawScene(){
@@ -201,23 +200,39 @@ export class RailMap {
       }
       this.route.legs.slice(1).forEach((leg,i)=>{const previous=this.route.legs[i];if(previous.to===leg.from)return;
         const a=this.stationPoints[previous.to],b=this.stationPoints[leg.from];c.beginPath();c.moveTo(...a);c.lineTo(...b);c.strokeStyle='#fff';c.lineWidth=6/s;c.stroke();c.strokeStyle='#b65a17';c.lineWidth=3/s;c.setLineDash([5/s,4/s]);c.stroke();c.setLineDash([]);
-        c.font=`600 ${11/s}px "Microsoft YaHei",sans-serif`;c.strokeStyle='#fff8e9';c.lineWidth=4/s;const x=(a[0]+b[0])/2,y=(a[1]+b[1])/2+17/s;c.strokeText('跨站换乘 · 示意',x,y);c.fillStyle='#a44e10';c.fillText('跨站换乘 · 示意',x,y);
       });
     }
     const selected=new Set(this.route?.legs.flatMap(l=>[l.from,l.to])||[]);
+    // Allocate station names first, in screen pixels. This only runs on a scene
+    // rebuild, never during train playback or when moving the cached canvas.
     c.textBaseline='middle';
-    for(const {name,idx} of this.labels){
-      if(this.cityMode)continue;
+    const occupied=[];
+    const placeName=(idx,name,stop)=>{
+      const [x,y]=this.stationPoints[idx],px=x*s+this.tx,py=y*s+this.ty;
+      const size=stop?13:11,width=name.length*size;
+      const offsets=stop?[[11,-12],[-width-11,-12],[11,12],[-width-11,12],[11,32],[-width-11,32]]:[[7,-7]];
+      for(const [dx,dy] of offsets){
+        const left=px+dx,top=py+dy-size/2,right=left+width,bottom=top+size;
+        if(left<3||right>this.w-3||top<3||bottom>this.h-3)continue;
+        if(occupied.some(b=>left<b.right+5&&right>b.left-5&&top<b.bottom+5&&bottom>b.top-5))continue;
+        occupied.push({left,right,top,bottom});
+        c.font=`${stop?600:400} ${size/s}px "Microsoft YaHei",sans-serif`;
+        c.lineWidth=(stop?5:3)/s;c.strokeStyle='#f6f7ef';c.fillStyle=stop?'#183d38':'#53685b';
+        c.strokeText(name,x+dx/s,y+dy/s);c.fillText(name,x+dx/s,y+dy/s);
+        return;
+      }
+    };
+    for(const idx of selected){
+      const [x,y]=this.stationPoints[idx];
+      c.fillStyle='#fff';c.strokeStyle=this.routeColor;c.lineWidth=3/s;c.beginPath();c.arc(x,y,5/s,0,Math.PI*2);c.fill();c.stroke();
+      placeName(idx,this.network.stops[idx][1],true);
+    }
+    if(!this.cityMode)for(const {name,idx} of this.labels){
       if(selected.has(idx))continue;
       const [x,y]=this.stationPoints[idx];
+      if([...selected].some(i=>Math.hypot(this.stationPoints[i][0]-x,this.stationPoints[i][1]-y)*s<30))continue;
       c.fillStyle='#53685b';c.beginPath();c.arc(x,y,2.3/s,0,Math.PI*2);c.fill();
-      c.font=`${name==='北京'||name==='上海'?600:400} ${11/s}px "Microsoft YaHei",sans-serif`;
-      c.lineWidth=3/s;c.strokeStyle='#f3f5ec';c.strokeText(name,x+7/s,y-7/s);c.fillText(name,x+7/s,y-7/s);
-    }
-    for(const idx of selected){
-      const [x,y]=this.stationPoints[idx],name=this.network.stops[idx][1];
-      c.fillStyle='#fff';c.strokeStyle=this.routeColor;c.lineWidth=3/s;c.beginPath();c.arc(x,y,5/s,0,Math.PI*2);c.fill();c.stroke();
-      c.font=`600 ${13/s}px "Microsoft YaHei",sans-serif`;c.lineWidth=5/s;c.strokeStyle='#f6f7ef';c.strokeText(name,x+11/s,y-12/s);c.fillStyle='#183d38';c.fillText(name,x+11/s,y-12/s);
+      placeName(idx,name,false);
     }
     for(let i=0;i<(this.explorationNodes||[]).length;i++){
       const node=this.explorationNodes[i],idx=node.stations?.[0];if(idx===undefined)continue;const [x,y]=this.stationPoints[idx];

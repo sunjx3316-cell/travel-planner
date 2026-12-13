@@ -14,7 +14,7 @@ const state = {
   cityStartCity: '',
   closeLoop: true,
   cityDays: {},
-  cityRec: null,
+  cityRec: null, cityRail:{}, cityOrder:[], startDate:'',
   workbench: null,
   generating: false,
 };
@@ -78,12 +78,25 @@ function flash(msg) {
 }
 
 function switchTab(name) {
-  document.querySelectorAll(".tabs button").forEach((b) =>
-    b.classList.toggle("active", b.dataset.tab === name)
-  );
-  document.querySelectorAll(".tab-pane").forEach((p) =>
-    p.classList.toggle("active", p.id === "tab-" + name)
-  );
+  const primary = primaryTab(name);
+  const editing = name === 'plans' && !!state.workbench;
+  state.tab = name;
+  explore.request++;
+  document.querySelectorAll('.tabs [data-tab], [data-go]').forEach(b => {
+    const selected = b.dataset.tab ? b.dataset.tab === primary : b.dataset.go === name;
+    b.classList.toggle('active',selected);
+    if (selected) b.setAttribute('aria-current','page');
+    else b.removeAttribute('aria-current');
+  });
+  document.querySelectorAll('.tab-pane').forEach(p=>p.classList.toggle('active',p.id==='tab-'+name));
+  $('#explore-head').hidden = !['cities','loops'].includes(name) || (name==='loops' && !!loopDraft && mapLevel==='loop');
+  $('#selection').hidden = primary !== 'cities' || name==='loops' || (name==='spots' && explore.back?.tab==='loops' && mapLevel==='loop');
+  $('#plan-tabs').hidden = primary !== 'cart' || editing;
+  $('main').classList.toggle('editing',editing);
+  if (chart && !editing && chart.getWidth() !== $('#map').clientWidth) requestAnimationFrame(()=>{
+    chart.resize();
+    if (mapLevel==='loop' || mapLevel==='route') fitMapPoints();
+  });
 }
 
 // ---------- PWA 安装与离线应用壳 ----------
@@ -123,13 +136,17 @@ function setupPwa() {
 // ---------- 初始化 ----------
 async function init() {
   try {
-    const [cities, status] = await Promise.all([api("/api/cities"), api("/api/status")]);
+    const [cities,status,spots,loops] = await Promise.all([api('/api/cities'),api('/api/status'),
+      api('/api/discovery').catch(()=>[]),api('/api/loops').catch(()=>null)]);
     state.cities = cities;
+    state.loopsCache = loops;
+    indexDiscovery(spots);
     state.llmAvailable = status.llm_available;
     window.TravelMode?.init(status.ai);
     await loadCart();
-    initMap();
+    await initMap();
     renderCities(null);
+    switchTab('cities');
   } catch (e) {
     $("#mode-badge").textContent = "后端未启动,请先运行 start.ps1";
     console.error(e);
@@ -137,11 +154,10 @@ async function init() {
 }
 
 // ---------- 中国地图(两级:全国选省 → 省级选市) ----------
-let chart;
+let chart, mapRequest = 0;
 let provinceMapIndex = {};
 let mapLevel = "china";        // china | province | loop | route
 let currentProvince = null;
-let currentLoopName = null;
 let currentRoutePlan = null;
 let provinceSpots = [];
 let spotFilter = "全部";
@@ -170,6 +186,7 @@ function zoomMap(factor) {
   if (!chart) return;
   const geo = chart.getOption().geo[0];
   chart.setOption({geo: {zoom: Math.min(80, Math.max(.6, (geo.zoom || 1) * factor))}});
+  if (mapLevel==='province') layoutProvincePins();
 }
 
 function fitMapPoints() {
@@ -185,11 +202,12 @@ function fitMapPoints() {
   const pixels = pts.map(p => chart.convertToPixel({geoIndex: 0}, [p.lng, p.lat]));
   const spanX = Math.max(...pixels.map(p => p[0])) - Math.min(...pixels.map(p => p[0]));
   const spanY = Math.max(...pixels.map(p => p[1])) - Math.min(...pixels.map(p => p[1]));
-  const factor = Math.min(Math.max(100, chart.getWidth() - 240) / Math.max(1, spanX),
-    Math.max(80, chart.getHeight() - 190) / Math.max(1, spanY), 4);
+  const factor = Math.min(Math.max(100, chart.getWidth() - Math.min(240,chart.getWidth()*.46)) / Math.max(1, spanX),
+    Math.max(65, chart.getHeight() - Math.min(174, chart.getHeight()*.34)) / Math.max(1, spanY), 4);
   chart.setOption({geo: {center: [(Math.min(...pts.map(p => p.lng)) + Math.max(...pts.map(p => p.lng))) / 2,
     (Math.min(...pts.map(p => p.lat)) + Math.max(...pts.map(p => p.lat))) / 2],
     zoom: Math.min(80, Math.max(.6, (geo.zoom || 1) * factor))}});
+  if (mapLevel==='province') layoutProvincePins();
 }
 
 const MUNICIPALITY = { "北京市": "北京", "上海市": "上海", "天津市": "天津", "重庆市": "重庆" };
@@ -202,45 +220,91 @@ async function initMap() {
   echarts.registerMap("china", china);
   provinceMapIndex = pmap;
   chart = echarts.init($("#map"));
-  renderChinaMap();
   chart.on("click", onMapClick);
+  let zoomTimer;
+  chart.getZr().on('mousewheel',()=>{
+    clearTimeout(zoomTimer);
+    if(mapLevel==='province') zoomTimer=setTimeout(()=>{
+      if(mapLevel==='province')layoutProvincePins();
+    },140);
+  });
   // Marker coordinates are native geo points. No roaming/render callback may
   // call setOption: doing so can reset the map transform while the user drags.
-  window.addEventListener("resize", () => { if (chart) chart.resize(); });
-  $("#map-back").addEventListener("click", renderChinaMap);
+  window.addEventListener("resize", () => {
+    if (!chart || $('main').classList.contains('editing')) return;
+    chart.resize();
+    if (mapLevel==='province') layoutProvincePins();
+    if (mapLevel === 'china') chart.setOption({geo:{label:baseGeoOption().label, ...nationalLabels()}});
+    if (mapLevel === 'loop' || mapLevel === 'route') fitMapPoints();
+  });
+  $("#map-back").addEventListener("click", () => mapLevel==="loop" ? browseLoops() : primaryTab(state.tab) === "cities" ? browseCities() : renderChinaMap());
 }
 
 function baseGeoOption() {
   return {
     roam: true,
     scaleLimit: { min: .6, max: 80 },
-    itemStyle: { areaColor: "#e2ece5", borderColor: "#a8c4b7", borderWidth: 0.8 },
+    itemStyle: { areaColor: "#d9e8d9", borderColor: "#fffef7", borderWidth: 1.3 },
     emphasis: {
       label: { show: true, color: "#0a5c4c" },
-      itemStyle: { areaColor: "#d1e4d8" },
+      itemStyle: { areaColor: "#a9d5b8" },
     },
-    label: { show: false, fontSize: 9 },
+    label: {
+      show: true, color:'#345d51', fontSize:Math.min(chart.getWidth(),chart.getHeight())<410?10:12,
+      formatter: p => {
+        const short = p.name.replace(/(壮族|回族|维吾尔)?(自治区|特别行政区|省|市)$/, '');
+        const compact = Math.min(chart.getWidth(),chart.getHeight()) < 560;
+        if (mapLevel === 'province') return compact && short !== state.currentCity?.name ? '' : short;
+        return short;
+      },
+    },
   };
 }
 
+// Offset the crowded east coast labels without hiding any province.
+const provinceLabelOffsets = {
+  北京市:[-12,-10], 天津市:[16,0], 河北省:[-3,4], 山西省:[-7,0],
+  上海市:[17,2], 江苏省:[5,-3], 安徽省:[-4,4], 浙江省:[7,3],
+  香港特别行政区:[15,7], 澳门特别行政区:[-14,10], 广东省:[-2,-5],
+  宁夏回族自治区:[1,-4], 甘肃省:[-11,0], 陕西省:[0,3],
+};
+function nationalLabels() {
+  const small = Math.min(chart.getWidth(),chart.getHeight()) < 405;
+  const offsets = small ? {
+    ...provinceLabelOffsets, 北京市:[-12,-10], 内蒙古自治区:[-8,-3],
+    宁夏回族自治区:[-6,-6], 山西省:[-5,3], 河北省:[-1,3],
+    重庆市:[-4,0], 四川省:[-6,0], 湖北省:[0,-1], 安徽省:[2,4], 江西省:[3,-1],
+    江苏省:[10,-3], 浙江省:[10,3], 上海市:[24,1], 福建省:[8,1], 湖南省:[-5,0],
+    广西壮族自治区:[-4,0], 广东省:[-1,-4], 澳门特别行政区:[-8,1], 香港特别行政区:[17,4],
+    贵州省:[-6,2], 陕西省:[-2,2], 山东省:[7,-1], 河南省:[1,1], 台湾省:[5,0],
+  } : provinceLabelOffsets;
+  return {
+    layoutSize:small?'103%':'93%',
+    regions:Object.keys(provinceMapIndex).map((name,i)=>({name,label:{offset:offsets[name] || [0,0]},
+      itemStyle:{areaColor:['#d1e6d3','#bcd9c8','#e2ead4','#c7e1d5','#dbe6c8'][i%5]}}))
+  };
+}
 function renderChinaMap() {
+  mapRequest++;
   mapLevel = "china";
   currentProvince = null;
   $("#map-back").style.display = "none";
   $("#map-filters").style.display = "none";
   $("#map-layers").style.display = "none";
-  $("#map-hint").textContent = "点击省份 → 进入该省地图";
+  $("#map-hint").textContent = "选择省份，探索当地城市";
   chart.setOption({
     tooltip: {
       trigger: "item",
       formatter: (p) => `${p.name}<br/><span style="font-size:11px">点击进入该省</span>`,
     },
-    geo: { map: "china", ...baseGeoOption() },
+    animation: false,
+    geo: { map: "china", ...baseGeoOption(), layoutCenter:['50%','50%'], ...nationalLabels() },
     series: [{ type: "map", geoIndex: 0, silent: true, data: [] }],
   }, true);
 }
 
 async function renderProvinceMap(provinceName) {
+  const request = ++mapRequest;
   const adcode = provinceMapIndex[provinceName];
   if (!adcode) {
     flash("该省份地图暂不可用");
@@ -253,6 +317,7 @@ async function renderProvinceMap(provinceName) {
     flash("省份地图加载失败");
     return;
   }
+  if (request !== mapRequest) return;
   echarts.registerMap("province", geo);
   mapLevel = "province";
   currentProvince = provinceName;
@@ -261,8 +326,11 @@ async function renderProvinceMap(provinceName) {
   $("#map-layers").style.display = "flex";
   $("#map-hint").textContent = `${provinceName} · 点击景点查看口碑卡`;
   try {
-    provinceSpots = await api(`/api/province/${encodeURIComponent(provinceName)}/spots`);
+    const spots = await api(`/api/province/${encodeURIComponent(provinceName)}/spots`);
+    if (request !== mapRequest) return;
+    provinceSpots = spots;
   } catch (e) {
+    if (request !== mapRequest) return;
     provinceSpots = [];
   }
   renderProvinceSpots(true);
@@ -275,10 +343,46 @@ function setMapLayer(layer) {
   if (mapLevel === "province") renderProvinceSpots();
 }
 
-function renderProvinceSpots(resetView = false) {
+// Offset only the screen symbols, never the saved coordinates or route data.
+function separateProvincePins(series) {
+  const pins=series.filter(s=>s.type==='scatter').flatMap(s=>s.data).sort((a,b)=>a.markerNo-b.markerNo);
+  const used=[];
+  for (const pin of pins) {
+    const [x,y]=chart.convertToPixel({geoIndex:0},pin.value.slice(0,2));
+    let dx=0,dy=0;
+    for (let i=0; i<360 && used.some(([a,b])=>Math.hypot(x+dx-a,y+dy-b)<25); i++) {
+      const ring=Math.floor(i/8)+1, angle=i*Math.PI/4;
+      dx=Math.round(34*ring*Math.cos(angle));
+      dy=Math.round(34*ring*Math.sin(angle));
+    }
+    pin.symbolOffset=[dx,dy];
+    used.push([x+dx,y+dy]);
+  }
+}
+function layoutProvincePins(focusId) {
+  const option=chart.getOption();
+  if (option.geo?.[0]?.map!=='province') return;
+  const pins=option.series.filter(s=>s.type==='scatter').flatMap(s=>s.data);
+  if (!pins.length) return;
+  if (focusId && pins.some(p=>p.value[2]===focusId)) {
+    const outside=pins.some(p=>{
+      const [x,y]=chart.convertToPixel({geoIndex:0},p.value);
+      return x<55 || x>chart.getWidth()-55 || y<55 || y>chart.getHeight()-55;
+    });
+    if (outside || option.geo[0].zoom<=1) return fitMapPoints();
+  }
+  separateProvincePins(option.series);
+  chart.setOption({series:option.series.map(s=>s.type==='scatter'?{data:s.data}:{})});
+}
+
+const pendingPicks=new Map();
+function renderProvinceSpots(resetView = false, focusId=null) {
   // 城市选择阶段不铺满全部景点。地图亮点只代表用户已加入清单的项目，
   // 因此加入/移除清单后地图能立即与计划意图保持一致。
   const cartIds = new Set(state.cart.map((item) => item.spot_id));
+  for (const [id,add] of pendingPicks) {
+    if (add) cartIds.add(id); else cartIds.delete(id);
+  }
   const cartSpots = provinceSpots.filter((spot) => cartIds.has(spot.id));
   // 美食街已升级为正式景点(标签含"美食街");图层按标签过滤
   const streets = cartSpots.filter((s) => (s.tags || []).includes("美食街"));
@@ -292,12 +396,12 @@ function renderProvinceSpots(resetView = false) {
   const view = previousGeo?.map === 'province' ? {center: previousGeo.center, zoom: previousGeo.zoom} : {};
   const pinData = (s, food = false) => ({name: s.name, value: [s.lng, s.lat, s.id], category: s.category,
     cityName: s.city_name, isStreet: food,
-    markerNo: state.cart.findIndex(it => it.spot_id === s.id) + 1,
+    markerNo: [...cartIds].indexOf(s.id) + 1,
     itemStyle: {color: food ? '#ae7143' : SPOT_CAT_COLOR[s.category] || '#587ca1'}});
-  const pinStyle = {animation: false, symbol: 'circle', symbolSize: 12,
+  const pinStyle = {animation: false, symbol: 'circle', symbolSize: 22,
     itemStyle: {opacity: 1, borderColor:'#fff', borderWidth:2},
-    label: mapPointLabel(), labelLayout: {hideOverlap: true},
-    emphasis: {scale: false, label: {show: true, formatter: p => p.name, fontWeight: 700}}};
+    label:{show:true,position:'inside',color:'#fff',fontWeight:700,fontSize:11,formatter:p=>String(p.data.markerNo)},
+    emphasis: {scale:false}};
   const series = [{ type: "map", geoIndex: 0, silent: true, data: [] }];
   if (spotList.length) {
     series.push({
@@ -323,9 +427,12 @@ function renderProvinceSpots(resetView = false) {
     animation: false,
     series,
   }, true);
+  layoutProvincePins(focusId || (resetView && cartSpots[0]?.id));
+  $('#map-filters').style.display = cartSpots.length ? 'flex' : 'none';
+  $('#map-layers').style.display = streets.length || mapLayer !== 'all' ? 'flex' : 'none';
   $("#map-hint").textContent = cartSpots.length
     ? `${currentProvince} · 显示 ${spotList.length + foodList.length} / ${cartSpots.length} 处 · 编号对应清单`
-    : `${currentProvince} · 暂无清单亮点 · 在城市列表加入想去的地点后显示`;
+    : `${currentProvince} · 加入清单后显示标记`;
 }
 
 function setSpotFilter(cat) {
@@ -357,6 +464,7 @@ function drawAlternativesMap() {
   });
   if (!pts.length) { flash("缺少坐标,无法地图对比"); return; }
   const fit = fitGeoFrom(pts);
+  mapRequest++;
   mapLevel = "alt";
   currentRoutePlan = null;
   $("#map-back").style.display = "block";
@@ -371,7 +479,7 @@ function drawAlternativesMap() {
           ? `<b>${p.name}</b><br/><span style="font-size:11px">点击查看详情</span>`
           : p.name,
     },
-    geo: { map: "china", ...baseGeoOption(), center: fit.center, zoom: fit.zoom },
+    geo: { map: "china", ...baseGeoOption(), label:{show:false}, center: fit.center, zoom: fit.zoom },
     series: [
       { type: "map", geoIndex: 0, silent: true, data: [] },
       {
@@ -397,6 +505,10 @@ function drawAlternativesMap() {
 // 城市美食地图已废弃:美食街已升级为正式景点,直接上图、可加购物车、有口碑卡
 
 function onMapClick(p) {
+  if (mapLevel === 'loop' && p.seriesType === 'scatter' && p.data?.value && state.tab==='loops') {
+    if (p.data.value[2]!=null) toggleLoopStop(p.data.value[2]);
+    return;
+  }
   if (p.seriesType === "scatter" && p.data && p.data.value && typeof p.data.value[2] === "number") {
     openSpot(p.data.value[2]);   // 景点与美食街(已升级为景点)都可打开口碑卡
     return;
@@ -440,44 +552,73 @@ function fitGeoFrom(spots) {
   };
 }
 
-async function renderLoopMap(loopName) {
-  const loops = state.loopsCache || (state.loopsCache = await api("/api/loops"));
-  const lp = loops.find((x) => x.name === loopName);
-  if (!lp) return;
-  const pts = lp.spots.filter((s) => s.lng != null && s.lat != null);
-  mapLevel = "loop";
-  currentLoopName = loopName;
-  $("#map-back").style.display = "block";
-  $("#map-filters").style.display = "none";
-  $("#map-layers").style.display = "none";
-  const fit = fitGeoFrom(pts);
-  chart.setOption({
-    animation: false,
-    tooltip: {
-      trigger: "item",
-      formatter: (p) =>
-        p.seriesType === "scatter"
-          ? `<b>${p.name}</b><br/><span style="font-size:11px">点击查看口碑卡</span>`
-          : p.name,
-    },
-    geo: { map: "china", ...baseGeoOption(), center: fit.center, zoom: fit.zoom },
-    series: [
-      { type: "map", geoIndex: 0, silent: true, data: [] },
-      {
-        type: "scatter",
-        coordinateSystem: "geo",
-        data: pts.map((s, i) => ({ name: s.name, value: [s.lng, s.lat, s.id], category: s.category, markerNo: i+1 })),
-        symbol: 'circle', symbolSize: 12, animation: false,
-        itemStyle: { opacity: 1, borderColor:'#fff', borderWidth:2, color:p => SPOT_CAT_COLOR[p.data.category] || '#587ca1' },
-        label: mapPointLabel(),
-        labelLayout: { hideOverlap: true },   // 标签重叠自动隐藏
-        emphasis: { scale: false, itemStyle: { color: "#dc2626" } },
-        zlevel: 2,
-      },
-    ],
-  }, true);
-  $("#map-hint").textContent = `${lp.name} · ${lp.spots.length} 个点位 · 点景点看口碑卡`;
+let loopDraft = null;
+const loopDrafts = new Map();
+function loopPoints() {
+  return loopDraft.loop.spots.filter(s => Number.isFinite(s.lng) && Number.isFinite(s.lat));
 }
+function renderLoopMap(loopName) {
+  const loop = state.loopsCache?.find(x => x.name === loopName);
+  if (!loop) return;
+  if (!loopDrafts.has(loopName)) {
+    const days = Number(loop.days?.match(/[-–]\s*(\d+)/)?.[1]) || 5;
+    loopDrafts.set(loopName,{loop, ids:[], first:null, days, style:'轻松', start:''});
+  }
+  loopDraft = loopDrafts.get(loopName);
+  mapRequest++;
+  mapLevel = 'loop';
+  $('#explore-head').hidden=true;
+  $('#map-back').style.display = 'block';
+  $('#map-filters').style.display = 'none';
+  $('#map-layers').style.display = 'none';
+  paintLoop(true);
+}
+
+function paintLoop(fit=false) {
+  const {ids,first}=loopDraft;
+  const pts=loopPoints();
+  const middle=(Math.min(...pts.map(p=>p.lng))+Math.max(...pts.map(p=>p.lng)))/2;
+  const dots = {
+    type:'scatter', coordinateSystem:'geo', animation:false, symbol:'circle', symbolSize:12,
+    data:pts.map(s=>{
+      const index = ids.indexOf(s.id);
+      const left = s.lng > middle;
+      return {name:s.id===first?'起点 · '+s.name:s.name,value:[s.lng,s.lat,s.id],
+        symbolSize:s.id===first?19:index<0?11:16, itemStyle:{color:s.id===first?'#ab5e25':index<0?'#769890':'#0b755e'},
+        label:{position:left?'left':'right', ...(index<0?{}:{backgroundColor:'#106b55',color:'#fff',borderColor:'#106b55'})}};
+    }),
+    itemStyle:{opacity:1,borderWidth:2,borderColor:'#fff'},
+    label:mapPointLabel(), labelLayout:{hideOverlap:true}, emphasis:{scale:false}, z:5
+  };
+  const series=[{type:'map',geoIndex:0,silent:true,data:[]},dots];
+  if (fit) {
+    chart.setOption({animation:false,tooltip:mapTooltip(p=>p.seriesType==='scatter'?esc(p.name):''),
+      geo:{map:'china', ...baseGeoOption(), ...fitGeoFrom(pts), label:{show:false},
+        emphasis:{disabled:true}},series},true);
+    if (pts.length>1) fitMapPoints();
+  } else chart.setOption({series});
+  $('#map-hint').textContent = '已选 '+ids.length+' 站';
+}
+function loopBody(d) {
+  return {spot_ids:[...d.ids],days:d.days,style:d.style,close_loop:true,
+    start_city:d.start.trim(),first_spot_id:d.first};
+}
+function changeLoop(update) {
+  update(loopDraft);
+  if (!loopDraft.ids.includes(loopDraft.first)) loopDraft.first=null;
+  if (mapLevel==='loop') paintLoop();
+  renderLoopEditor();
+}
+function toggleLoopStop(id) {
+  if (!loopDraft) return;
+  if (!loopPoints().some(s=>s.id===id)) return flash('地点暂无坐标');
+  changeLoop(d=>{
+    const i = d.ids.indexOf(id);
+    if (i<0) d.ids.push(id); else d.ids.splice(i,1);
+  });
+}
+
+
 
 // 路线地图:折线 + 起终点高亮(闭环时起点=终点只显示一次)
 function drawRouteOnMap(plan) {
@@ -495,9 +636,13 @@ function drawRouteOnMap(plan) {
       closed = true;
     }
   }
-  const coords = pts.map((p) => [p.lng, p.lat]);
-  if (closed) coords.push([pts[0].lng, pts[0].lat]); // 折线闭合
+  const feeder = plan.route[0].connector === 'outbound';
+  const inbound = plan.route.at(-1).connector === 'inbound';
+  if (inbound) pts.pop(); // 重返环线起点不重复绘制标记
+  const coords = pts.slice(feeder ? 1 : 0).map((p) => [p.lng, p.lat]);
+  if (closed && coords.length) coords.push(coords[0]);
   const fit = fitGeoFrom(pts);
+  mapRequest++;
   mapLevel = "route";
   currentRoutePlan = plan;
   $("#map-back").style.display = "block";
@@ -510,103 +655,52 @@ function drawRouteOnMap(plan) {
       formatter: (p) =>
         p.seriesType === "lines"
           ? esc(plan.name)
-          : p.seriesType === 'scatter' ? `${esc(p.name)}<br/><span style="font-size:11px">路线第 ${p.dataIndex + 1} 站</span>` : esc(p.name),
+          : p.seriesType === 'scatter' ? `${esc(p.name)}<br/><span style="font-size:11px">${feeder && !p.dataIndex ? "往返接驳" : "路线第 "+p.data.markerNo+" 站"}</span>` : esc(p.name),
     },
-    geo: { map: "china", ...baseGeoOption(), center: fit.center, zoom: fit.zoom },
+    geo: { map: "china", ...baseGeoOption(), label:{show:false}, center: fit.center, zoom: fit.zoom },
     series: [
       { type: "map", geoIndex: 0, silent: true, data: [] },
       {
         type: "lines",
         coordinateSystem: "geo",
         polyline: true,
-        data: [{ coords, lineStyle: { width: 1.5, type:'dashed', color: "#438877" } }],
-        animation: false,
-        zlevel: 3,
+        data: [{coords}, ...(feeder ? [{coords:pts.slice(0,2).map(p=>[p.lng,p.lat]),
+          lineStyle:{type:'dashed',color:'#ad672e',width:2}}] : [])], lineStyle:{width:3, color:'#106b55', opacity:.85},
+        animation:false, silent:true, z:3,
       },
       {
         type: "scatter",
         coordinateSystem: "geo",
         data: pts.map((p, i) => ({
           name: p.name,
-          value: [p.lng, p.lat, i === 0 ? "start" : i === pts.length - 1 ? "end" : "mid"],
-          markerNo: i+1,
+          value: [p.lng, p.lat, i === (feeder ? 1 : 0) ? "start" : feeder && !i ? "home" : !closed && i === pts.length - 1 ? "end" : "mid"],
+          markerNo: feeder ? i : i+1,
         })),
         symbol: 'circle', symbolSize: 12, animation: false,
         itemStyle: {
           opacity: 1,
           color: (p) =>
-            p.data.value[2] === "start" ? "#16a34a" : p.data.value[2] === "end" ? "#dc2626" : "#f59e0b",
+            p.data.value[2] === 'home' ? '#ad672e' : p.data.value[2] === "start" ? "#16a34a" : p.data.value[2] === "end" ? "#dc2626" : "#f59e0b",
           borderColor: "#fff", borderWidth: 1,
         },
         label: mapPointLabel(),
         labelLayout: { hideOverlap: true },   // 标签重叠自动隐藏
         emphasis: { scale: false, itemStyle: { color: "#dc2626" } },
-        zlevel: 4,
+        z:5,
       },
     ],
   }, true);
+  if (pts.length>1) fitMapPoints();
+  if (plan.preview) { $('#map-hint').textContent = '城市顺序 · 路线示意'; return; }
   const totalKm = plan.route.reduce((a, l) => a + l.km, 0);
   $("#map-hint").textContent = plan.route_incomplete
     ? `${plan.name} · 完整参考路线，当前天数尚未覆盖全部 · ${totalKm}km`
     : closed
-    ? `${plan.name} · 🔁 闭环环线 起点=终点🟢 · 全长 ${totalKm}km`
-    : `${plan.name} · 起点🟢 终点🔴 · 全长 ${totalKm}km`;
+    ? `${plan.name} · 闭环 · 约 ${totalKm}km`
+    : `${plan.name} · 约 ${totalKm}km`;
 }
 
 // ---------- 城市 ----------
-function cityCard(c) {
-  return `<div class="city-card" onclick="focusCity(${c.id})">
-    <h4>${esc(c.name)}</h4>
-    <div class="meta">${esc(c.province)} · ${c.spot_count} 个景区</div>
-  </div>`;
-}
-
-function renderCities(province) {
-  const pane = $("#tab-cities");
-  if (!province) {
-    // 全国省市总览:地图同步回全国
-    if (mapLevel !== "china") renderChinaMap();
-    // 城市已扩充到 100+,按省浏览 + 城市之旅规划工作台
-    const provs = {};
-    state.cities.forEach((c) => {
-      provs[c.province] = (provs[c.province] || 0) + 1;
-    });
-    const list = Object.entries(provs).sort((a, b) => a[0].localeCompare(b[0], "zh"));
-    pane.innerHTML = `
-      ${cityPlanWorkspaceHtml()}
-      <h3 style="margin:12px 0 10px">全国省市 · ${list.length} 个</h3>
-      <div class="city-grid">${list.map(([p, n]) => `
-        <div class="city-card" onclick="renderCities('${esc(p)}')">
-          <h4>${esc(p)}</h4>
-          <div class="meta">${n} 个城市</div>
-        </div>`).join("")}</div>`;
-    return;
-  }
-  const cities = state.cities.filter((c) => c.province === province);
-  pane.innerHTML = `
-    <div class="back-row"><button class="btn sm" onclick="renderCities(null)">← 全国省市</button></div>
-    <h3 style="margin-bottom:10px">${esc(province)}</h3>
-    ${cities.length
-      ? `<div class="city-grid">${cities.map(cityCard).join("")}</div>`
-      : `<div class="empty-hint">该省份暂无收录城市<br/>
-         <span style="font-size:11px">正式版接入高德 POI 数据后自动扩充</span></div>`}`;
-  // 省级视图:地图同步切到该省(与城市 tab 保持一致)
-  if (mapLevel !== "province" || currentProvince !== province) {
-    renderProvinceMap(province);
-  }
-}
-
-async function openCity(cityId) {
-  const city = state.cities.find((c) => c.id === cityId);
-  state.currentCity = city;
-  state.currentSpots = await api(`/api/cities/${cityId}/spots`);
-  state.currentFoods = { dishes: [], streets: [] };
-  try {
-    state.currentFoods = await api(`/api/cities/${cityId}/foods`);
-  } catch (e) { /* 无美食数据 */ }
-  renderSpots();
-  switchTab("spots");
-}
 
 function priceText(p) {
   if (p == null) return "";
@@ -625,63 +719,6 @@ function commercialBadge(c) {
   return txt ? `<span class="commercial-tag">🛍 ${esc(txt)}</span>` : "";
 }
 
-function spotRowHtml(s) {
-  return `
-    <div class="spot-row">
-      <div class="info">
-        <div class="name">${esc(s.name)}
-          ${s.grade ? `<span class="grade-tag">${esc(s.grade)}</span>` : ""}
-          ${commercialBadge(s.commercial)}
-          ${s.price != null ? `<span class="price-tag">${priceText(s.price)}</span>` : ""}
-          <span class="rating">${stars(s.poi_rating)} ${s.poi_rating || ""}</span></div>
-        <div class="tags">${(s.tags || []).join(" · ")}</div>
-      </div>
-      <span class="badge-sm ${s.review_status === 'summary_ready' || (!s.review_status && s.has_summary) ? "" : "pending"}">${s.review_status ? ({summary_ready: '已有评价', weak_evidence: '证据较少', no_evidence: '待补充'})[s.review_status] : s.has_summary ? "已AI分析" : "待分析"}</span>
-      <div class="row-btns">
-        <button class="btn sm primary" onclick="openSpot(${s.id})">详情</button>
-        <button class="btn sm accent" onclick="addToCart(${s.id})">+想去</button>
-      </div>
-    </div>`;
-}
-
-function renderSpots() {
-  const pane = $("#tab-spots");
-  if (!state.currentCity) {
-    pane.innerHTML = `<div class="empty-hint">先从地图上选择一个城市</div>`;
-    return;
-  }
-  const list = state.currentSpots;
-  const museums = list.filter((s) => (s.tags || []).includes("博物馆"));
-  const commercial = list.filter((s) => (s.tags || []).includes("商圈"));
-  const parks = list.filter((s) => (s.tags || []).includes("公园"));
-  const streets = list.filter((s) => (s.tags || []).includes("美食街"));
-  const scenic = list.filter((s) => !(s.tags || []).some((t) => ["博物馆", "商圈", "公园", "美食街"].includes(t)));
-  const foods = state.currentFoods || { dishes: [], streets: [] };
-  const foodHtml = (foods.dishes && foods.dishes.length) ? `
-    <div class="panel-box food"><h4>🍜 必吃小吃 · ${esc(state.currentCity.name)}</h4>
-      ${foods.dishes.map((d) => `
-        <div class="food-item"><b>${esc(d.name)}</b>
-          <span class="price-tag">¥${d.price_low || ""}-${d.price_high || ""}</span>
-          <span class="food-where">${esc(d.where)}</span>
-          <br/><span class="food-note">${esc(d.note)}</span></div>`).join("")}
-    </div>` : "";
-  pane.innerHTML = `
-    <div class="back-row"><button class="btn sm" onclick="renderCities(null); switchTab('cities')">← 返回城市</button></div>
-    <h3 style="margin-bottom:10px">${esc(state.currentCity.name)} · ${list.length} 个项目</h3>
-    ${foodHtml}
-    ${museums.length ? `<div class="food-title" style="margin:10px 0 6px">🏛 博物馆</div>${museums.map(spotRowHtml).join("")}` : ""}
-    ${commercial.length ? `<div class="food-title" style="margin:10px 0 6px">🛍 商圈/商业街</div>${commercial.map(spotRowHtml).join("")}` : ""}
-    ${parks.length ? `<div class="food-title" style="margin:10px 0 6px">🌳 公园</div>${parks.map(spotRowHtml).join("")}` : ""}
-    ${streets.length ? `<div class="food-title" style="margin:10px 0 6px">🏮 美食街</div>${streets.map(spotRowHtml).join("")}` : ""}
-    ${scenic.length ? `<div class="food-title" style="margin:10px 0 6px">🏞 景区</div>${scenic.map(spotRowHtml).join("")}` : ""}`;
-}
-
-// ---------- 景区详情与 AI 口碑卡 ----------
-async function openSpot(spotId) {
-  state.detail = await api(`/api/spots/${spotId}`);
-  renderDetail();
-  switchTab("spots");
-}
 
 function trustClass(v) {
   return v >= 70 ? "high" : v >= 45 ? "mid" : "low";
@@ -700,11 +737,11 @@ function summaryHtml(s) {
       <ul>${(s.highlights || []).map((h) => `<li>${esc(h)}</li>`).join("") || "<li>暂无</li>"}</ul></div>
     <div class="panel-box"><h4>🎯 典型玩法</h4>
       <ul>${(s.play_style || []).map((h) => `<li>${esc(h)}</li>`).join("") || "<li>暂无</li>"}</ul></div>
-    ${s.cost_range ? `<div class="panel-box"><h4>💰 花费参考</h4><div style="font-size:13px">${esc(s.cost_range)}</div></div>` : ""}
+    ${s.cost_range ? `<div class="panel-box"><h4>花费参考</h4><div style="font-size:13px">${esc(s.cost_range)}</div></div>` : ""}
     ${(s.ad_ratio || 0) > 0 ? `
       <div class="panel-box"><h4>📢 暗广检测 · 嫌疑笔记占比 ${Math.round(s.ad_ratio * 100)}%</h4>
         <ul>${(s.ad_signals || []).map((x) => `<li>${esc(x)}</li>`).join("") || "<li>暂无信号</li>"}</ul></div>` : ""}
-    <div class="panel-box avoid"><h4>⚠️ 真实下限 · 避雷共识</h4>
+    <div class="panel-box avoid"><h4>真实下限 · 避雷共识</h4>
       ${(s.consensus_issues || []).map((c) =>
         `<div class="avoid-item"><span class="consensus-tag">多账号共识</span>${esc(c)}</div>`).join("") || ""}
       ${(s.avoid_points || []).filter((p) => !p.consensus).map((p) => `
@@ -815,7 +852,7 @@ function operatorImportHtml(spotId) {
   const local = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
   if (!local) return "";
   return `<div class="operator-import"><details>
-    <summary>🛠 本机运营导入：已授权的小红书/攻略内容</summary>
+    <summary>本机运营导入：已授权的小红书/攻略内容</summary>
     <p>仅录入已获作者授权、本人内容或具备明确复用许可的资料；系统不抓取登录态或绕过平台限制。</p>
     <div class="operator-row"><select id="operator-source"><option value="xhs">小红书</option><option value="manual_authorized">其他授权来源</option></select><input id="operator-url" maxlength="1500" placeholder="来源链接（必填，用于去重追溯）"></div>
     <input id="operator-title" maxlength="120" placeholder="标题（可选）">
@@ -837,8 +874,8 @@ function factSourcesHtml(sources) {
 function altHtml(d) {
   if (!d.alternatives || !d.alternatives.length) return "";
   return `
-    <div class="panel-box alt"><h4>💰 平替推荐 · 更省钱的选择
-      <button class="btn sm" style="float:right" onclick="drawAlternativesMap()">🗺 地图对比</button></h4>
+    <div class="panel-box alt"><h4>平替推荐 · 更省钱的选择
+      <button class="btn sm" style="float:right" onclick="drawAlternativesMap()">地图对比</button></h4>
       ${d.alternatives.map((a) => `
         <div class="alt-item">
           <div class="alt-head">
@@ -862,14 +899,14 @@ function renderDetail() {
   const pane = $("#tab-spots");
   const imgHtml = (d.images && d.images.length)
     ? `<img class="spot-img" src="${esc(mediaUrl(d.images[0]))}" alt="${esc(d.name)}">`
-    : `<div class="img-placeholder"><div class="emoji">🏞️</div><div>${esc(d.name)}</div>
+    : `<div class="img-placeholder"><div class="emoji"></div><div>${esc(d.name)}</div>
        <div class="note">图片将在获得授权或由用户投稿后展示</div></div>`;
   const imageMeta = primaryAsset
     ? `<details class="image-meta"><summary>图片来源与署名 · ${esc(primaryAsset.provider)}${primaryAsset.captured_at ? ` · ${esc(primaryAsset.captured_at.slice(0, 10))}` : ""}</summary><p>${esc(primaryAsset.license_note || '')}</p>${safeSourceUrl(primaryAsset.origin_url) ? `<a href="${esc(safeSourceUrl(primaryAsset.origin_url))}" target="_blank" rel="noopener noreferrer">${primaryAsset.local_reference ? '查看来源' : '查看原图与许可'}</a>` : ''}</details>`
     : "";
   pane.innerHTML = `
     <div class="detail-card">
-      <div class="back-row"><button class="btn sm" onclick="renderSpots()">← 返回景区列表</button></div>
+      <div class="back-row"><button class="btn sm" onclick="backFromDetail()">← 返回</button>${mapLevel==='loop' && explore.back?.tab==='loops' && loopPoints().some(s=>s.id===d.id) ? loopPick(d,true) : pickSpot(d.id,d.name,true)}</div>
       <div class="detail-head">
         <div>
           <h2>${esc(d.name)}
@@ -884,7 +921,7 @@ function renderDetail() {
       ${d.curated_review && !d.images?.length ? '' : imgHtml}
       ${imageMeta}
       ${d.curated_review ? curatedReviewHtml(d.curated_review) : d.summary ? summaryHtml(d.summary) : `
-        <div class="panel-box"><h4>🤖 暂无 AI 口碑分析</h4>
+        <div class="panel-box"><h4>暂无 AI 口碑分析</h4>
           <div style="font-size:12px;color:var(--muted);margin-bottom:8px">
             暂无可用评价证据；你可以提交匿名体验，或由管理员导入已授权资料后生成口碑卡。</div>
           <button class="btn primary sm" id="analyze-btn" onclick="reAnalyze(${d.id})">开始 AI 分析</button>
@@ -894,7 +931,7 @@ function renderDetail() {
       <details class="review-details"><summary>补充我的体验</summary>${reviewFormHtml(d.id)}</details>
       ${operatorImportHtml(d.id)}
       <div style="margin-top:10px">
-        <button class="btn primary" onclick="addToCart(${d.id})">+ 加入想去清单</button>
+
         ${!d.curated_review && d.summary ? `<button class="btn" style="margin-left:8px" onclick="reAnalyze(${d.id})">↻ 重新 AI 分析</button>` : ""}
       </div>
     </div>`;
@@ -960,63 +997,54 @@ async function reAnalyze(spotId) {
 }
 
 // ---------- 环线 ----------
-async function renderLoops() {
-  const pane = $("#tab-loops");
-  try {
-    const loops = await api("/api/loops");
-    state.loopsCache = loops;
-    if (!loops.length) {
-      pane.innerHTML = `<div class="empty-hint">暂无环线数据</div>`;
-      return;
-    }
-    pane.innerHTML = `
-      <h3 style="margin-bottom:6px">精选自驾环线 (${loops.length})</h3>
-      <div class="loop-note">以下是环线候选地点，不代表全部能在标注天数内游完。加入后可选「时间优先」，按你的天数取舍。</div>
-      ${loops.map((lp) => `
-        <div class="plan-card">
-          <h4>🏔 ${esc(lp.name)} <span class="days-tag">${esc(lp.days)}</span></h4>
-          <div class="summary">${esc(lp.desc)}</div>
-          <div class="loop-spots">${lp.spots.map((s) => `
-            <span class="chip">${esc(s.city_name)} · ${esc(s.name)}${s.grade ? ` <b>${esc(s.grade)}</b>` : ""}</span>`).join("")}
-          </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button class="btn primary sm" onclick="renderLoopMap('${esc(lp.name)}')">🗺 地图查看</button>
-            <button class="btn sm" onclick="addLoopToCart('${esc(lp.name)}')">＋ 整条加入清单 (${lp.spots.length})</button>
-          </div>
-        </div>`).join("")}`;
-  } catch (e) {
-    pane.innerHTML = `<div class="empty-hint">环线加载失败: ${esc(e.message)}</div>`;
-  }
-}
 
-async function addLoopToCart(loopName) {
+async function generateLoopPlan() {
+  if (state.workbench?.storageError) return flash('请先保存当前草稿');
+  const draft = loopDraft;
+  if (!draft || draft.ids.length<2) return flash('请至少选择两站');
+  if (!draft.ids.includes(draft.first)) return flash('请选择环线起点');
+  const body = loopBody(draft);
+  const snapshot = JSON.stringify(body);
   try {
-    const loops = await api("/api/loops");
-    const lp = loops.find((x) => x.name === loopName);
-    if (!lp) return;
-    for (const s of lp.spots) {
-      await api(`/api/cart/${s.id}`, { method: "POST" });
-    }
-    await loadCart();
-    planMode = 'roadtrip';
-    const daysMatch = String(lp.days || '').match(/(\d+)\s*[-–]\s*(\d+)/);
-    if (daysMatch) state.planDays = Math.min(30, Number(daysMatch[2]));
-    renderCart();
-    switchTab('cart');
-    flash(`已加入 ${lp.spots.length} 处候选，可按天数取舍`);
-  } catch (e) {
-    flash("加入失败: " + e.message);
-  }
+    const result = await api('/api/plans/roadtrip',{method:'POST',body:JSON.stringify(body)});
+    const first = draft.loop.spots.find(s=>s.id===body.first_spot_id).name;
+    const matches = result.length && result.every(({plan:{route}})=>{
+      const start = body.start_city ? route[0]?.to : route[0]?.from;
+      const end = route.at(body.start_city ? -2 : -1);
+      return start===first && end?.closing && end.to===first &&
+        (!body.start_city || (route[0].connector==='outbound' && route.at(-1).connector==='inbound' && route.at(-1).from===first));
+    });
+    if (!matches) throw Error('环线起点未生效，请重启本地服务后重新生成');
+    const plans = result.map(r=>({...withRailCities(r.plan,body.start_city),loop_name:draft.loop.name}));
+    const current = state.tab==='loops' && draft===loopDraft && JSON.stringify(loopBody(draft))===snapshot;
+    finishPlanning(null,draft.loop.name,plans,current);
+  } catch(e) {flash(e.message);}
 }
 
 // ---------- 购物车 ----------
+let cartRead=0;
 async function loadCart() {
+  const seq=++cartRead;
   const cart = await api("/api/cart");
-  if (cart.map(it => it.spot_id).join(',') !== state.cart.map(it => it.spot_id).join(',')) state.cityRec = null;
+  if (seq!==cartRead) return;
+  if (cart.map(it => it.spot_id).join(',') !== state.cart.map(it => it.spot_id).join(',')) {
+    if (state.cityRec) state.cityDays = {};
+    state.cityRec = null;
+  }
+  const remaining = new Set(cart.map(it=>it.city_name));
+  state.cityOrder=state.cityOrder.filter(c=>remaining.has(c));
+  for (const key of Object.keys(state.cityRail)) {
+    const [from,to]=JSON.parse(key);
+    if (!remaining.has(to) || (!remaining.has(from) && from!==state.cityStartCity.trim())) delete state.cityRail[key];
+  }
+  for (const city of Object.keys(state.cityDays)) {
+    if (!remaining.has(city)) delete state.cityDays[city];
+  }
   state.cart = cart;
   $("#cart-count").textContent = state.cart.length;
+  updateSelection();
   // 若用户正停留在省级城市页，购物车变化应同步增删地图亮点。
-  if (chart && mapLevel === "province") renderProvinceSpots();
+  if (chart && mapLevel === "province" && !pendingPicks.size) renderProvinceSpots();
   // 加入后立刻切到清单时，网络响应可能晚于切换动作；此时主动重绘，
   // 避免出现“角标已是 1、清单正文仍为空”的瞬时不同步。
   if ($("#tab-cart")?.classList.contains("active")) renderCart();
@@ -1045,86 +1073,194 @@ async function removeFromCart(spotId) {
 let planMode = "city";
 
 function setPlanMode(m) {
+  if (m === 'roadtrip' && !state.roadStartCity && !state.roadStartEdited) state.roadStartCity = state.cityStartCity;
+  if (m === 'city' && !state.cityStartCity && !state.cityStartEdited) state.cityStartCity = state.roadStartCity;
   planMode = m;
   renderCart();
 }
 
-function renderCart() {
-  const pane = $("#tab-cart");
-  if (!state.cart.length) {
-    pane.innerHTML = `<div class="empty-hint">清单还是空的 🗺️<br/>去地图上点几个想去的地方吧</div>`;
+// City order, day allocation and rail tickets share the same ordered legs.
+function cityChain() {
+  const cities=[...new Set(state.cart.map(s=>s.city_name))];
+  const start=state.cityStartCity.trim();
+  const order=[...new Set([...(state.cityRec?.order || state.cityOrder || []),...cities])].filter(c=>cities.includes(c));
+  if (order.includes(start)) order.unshift(...order.splice(order.indexOf(start),1));
+  const days=Object.fromEntries(order.map(c=>[c,state.cityDays[c] || 1]));
+  const allocated=Object.values(days).reduce((n,d)=>n+d,0);
+  const auto=order.filter(c=>!state.cityDays[c]);
+  for(let i=0; i<state.planDays-allocated && auto.length; i++) days[auto[i%auto.length]]++;
+  const legs=[];
+  let day=1;
+  for(const [i,city] of order.entries()){
+    const from=i ? order[i-1] : start;
+    if (from && from!==city) {
+      const date=state.startDate?travelDate(state.startDate,day-1):'';
+      const key=JSON.stringify([from,city]);
+      const train=state.cityRail?.[key];
+      legs.push({from, to:city, key, day, date, train, stale:!!train && train.date!==date});
+    }
+    day+=days[city];
+  }
+  return {order,days,legs,allocated};
+}
+function travelDate(date,offset) {
+  return new Date(Date.parse(date+'T00:00:00Z')+offset*86400000).toISOString().slice(0,10);
+}
+function reorderCity(i,dir) {
+  const {order}=cityChain();
+  if (!order[i+dir] || [order[i],order[i+dir]].includes(state.cityStartCity.trim())) return;
+  [order[i],order[i+dir]]=[order[i+dir],order[i]];
+  state.cityOrder=order;
+  state.cityRec=null;
+  renderCart();
+}
+function removeCityRail(i) {
+  const leg=cityChain().legs[i];
+  if (leg) delete state.cityRail[leg.key];
+  renderCart();
+}
+function chooseCityRail(i) {
+  const leg=cityChain().legs[i];
+  if (!leg) return;
+  TravelRail.open({segment:leg,onSelect:journey=>{
+    if (journey.date!==leg.date && leg.date) throw Error('日期应为 '+leg.date);
+    if (journey.fromCity!==leg.from || journey.toCity!==leg.to) throw Error('请选择 '+leg.from+' → '+leg.to+' 的车次');
+    if (journey.legs[0].departure<60) throw Error('请选 01:00 后发车的班次');
+    if (journey.legs[0].departure>=1440) throw Error('请选当天出发的班次');
+    if (!state.startDate) state.startDate=travelDate(journey.date,1-leg.day);
+    state.cityRail ||= {};
+    state.cityRail[leg.key]=journey;
+    renderCart();
+  }});
+}
+function previewCityChain(chain) {
+  if (!chart) return;
+  const order = chain.order.length>1 && planMode==='city' ? chain.order : [];
+  if (!order.length) {
+    if (mapLevel==='route' && currentRoutePlan?.preview) renderChinaMap();
     return;
   }
-  const daysSel = `<label>天数</label><select id="days" onchange="syncPlanDays('cart')">${
-    Array.from({length: 30}, (_, i) => i + 1).map((d) => `<option value="${d}" ${d === state.planDays ? "selected" : ""}>${d} 天</option>`).join("")}</select>`;
-  const styleSel = `<label>风格</label><select id="style" onchange="state.planStyle=this.value">${
-    ['轻松','紧凑','亲子'].map(s => `<option ${s === state.planStyle ? 'selected' : ''}>${s}</option>`).join('')}</select>`;
-  const modeToggle = `
-    <div class="mode-toggle">
-      <button class="btn sm ${planMode === "city" ? "primary" : ""}" onclick="setPlanMode('city')">🏙 城市模式</button>
-      <button class="btn sm ${planMode === "roadtrip" ? "primary" : ""}" onclick="setPlanMode('roadtrip')">🚗 自驾模式</button>
-    </div>`;
+  const points=order.map(name=>state.cities.find(c=>c.name===name));
+  if (points.some(p=>!p || !Number.isFinite(p.lng) || !Number.isFinite(p.lat))) return;
+  const name=order.join(' → ');
+  if (mapLevel==='route' && currentRoutePlan?.preview && currentRoutePlan.name===name) return;
+  const route=points.slice(1).map((p,i)=>({
+    from:points[i].name, from_lng:points[i].lng, from_lat:points[i].lat,
+    to:p.name, to_lng:p.lng, to_lat:p.lat
+  }));
+  drawRouteOnMap({name,route,preview:true});
+}
 
-  if (planMode === "city") {
-    const byCity = {};
-    state.cart.forEach((it) => {
-      (byCity[it.city_name] = byCity[it.city_name] || []).push(it);
-    });
-    pane.innerHTML = `
-      <h3 style="margin-bottom:8px">想去清单 (${state.cart.length})
-        <button class="btn sm danger" style="float:right" onclick="clearCart()">清空</button>
-      </h3>
-      ${modeToggle}
-      <div class="cart-actions">${daysSel}${styleSel}
-        <div class="city-group-title" style="margin-top:6px">🏙 城市模式:先选城市 → 每城选玩几天 → 加想玩的 → 生成(含时段规划与跨城交通)</div>
-      </div>
-      ${Object.entries(byCity).map(([city, items]) => `
-        <div class="city-group-title">🏙 ${esc(city)} (${items.length})
-          <span style="float:right;font-weight:400;font-size:12px">玩 <select id="city-days-${esc(city)}" onchange="state.cityDays[this.id.slice(10)]=Number(this.value);state.cityRec=null" style="padding:2px 6px;border:1px solid var(--border);border-radius:6px">
-            <option value="0" ${!state.cityDays[city] ? 'selected' : ''}>自动分配</option>
-            ${Array.from({length: state.planDays}, (_, i) => i + 1).map((d) => `<option value="${d}" ${state.cityDays[city] === d ? 'selected' : ''}>${d}天</option>`).join("")}
-          </select></span>
-        </div>
-        ${items.map((it) => `
-          <div class="cart-row">
-            <div class="info"><div class="name">${esc(it.name)}</div></div>
-            <button class="btn sm danger" onclick="removeFromCart(${it.spot_id})">移除</button>
-          </div>`).join("")}
-      `).join("")}
-      <button class="btn primary" style="margin-top:10px" onclick="generateCityTour()">
-        🏙 生成城市之旅(${Object.keys(byCity).length} 城)</button>`;
+function chainHtml(chain) {
+  const {legs,order,allocated,days}=chain;
+  if(order.length<2) return '';
+  return `<section class="city-chain">
+    <div class="chain-head"><b>城市串联</b><label>首日 <input aria-label="旅行首日" type="date" value="${esc(state.startDate)}" onchange="state.startDate=this.value;renderCart()"></label></div>
+    ${allocated<state.planDays && order.every(c=>state.cityDays[c])?`<p>剩余 ${state.planDays-allocated} 天</p>`:''}
+    ${allocated>state.planDays?`<p>至少需要 ${allocated} 天</p>`:''}
+    ${order.map((city,i)=>{
+      const j=legs.findIndex(l=>l.to===city);
+      const leg=legs[j], train=leg?.train;
+      const locked=order[0]===state.cityStartCity.trim();
+      const move=dir=>`<button aria-label="${dir<0?'上移':'下移'}${esc(city)}" onclick="reorderCity(${i},${dir})" ${!order[i+dir] || (locked && (i===0 || i+dir===0))?'disabled':''}>${dir<0?'↑':'↓'}</button>`;
+      return `${leg?`<div class="chain-leg">
+        <button onclick="chooseCityRail(${j})">${icon('train')}<span>第 ${leg.day} 天 · ${esc(leg.date||leg.from+' → '+city)}
+        ${train?`<small>${esc(train.from)} → ${esc(train.to)} · ${esc(train.legs.map(l=>l.train).join('/'))}</small>`:''}</span>
+        <b>${leg.stale?'日期已变':train?'换车次':'选车次'}</b></button>
+        ${train?`<button aria-label="移除车次" onclick="removeCityRail(${j})">×</button>`:''}
+      </div>`:''}
+      <div class="chain-node"><i>${i+1}</i><b>${esc(city)}</b><select aria-label="${esc(city)}天数" data-city="${esc(city)}" onchange="setCityDays(this.dataset.city,this.value)">
+        <option value="0">自动 · ${days[city]} 天</option>${Array.from({length:state.planDays},(_,n)=>`<option value="${n+1}" ${state.cityDays[city]===n+1?'selected':''}>${n+1} 天</option>`).join('')}</select>${move(-1)}${move(1)}</div>`;
+    }).join('')}</section>`;
+}
+
+function setCityDays(city, days) {
+  state.cityOrder=cityChain().order;
+  state.cityRec = null;
+  state.cityDays[city] = Number(days);
+  const rec = $('#city-rec');
+  if (rec) rec.innerHTML = '';
+  if (state.tab==='cart') renderCart();
+}
+
+function refreshCityChain() {
+  const chain=cityChain();
+  const section=$('.city-chain');
+  if(section) section.outerHTML=chainHtml(chain);
+  previewCityChain(chain);
+}
+function cityPlanWorkspaceHtml() {
+  return `<input id="plan-start" list="city-list" value="${esc(state.cityStartCity)}" placeholder="选填" oninput="state.cityStartEdited=true;state.cityStartCity=this.value;state.cityRec=null;$('#city-rec').innerHTML=''" onchange="refreshCityChain()">`;
+}
+
+function renderCart() {
+  const pane = $('#tab-cart');
+  if (!state.cart.length) {
+    previewCityChain({order:[]});
+    pane.innerHTML = '<div class="empty-state"><h2>还没有想去的地点</h2><p>点景点旁的加号，把它放进清单。</p><button class="btn primary" onclick="browseCities()">探索目的地 →</button></div>';
     return;
   }
-  if (planMode === "roadtrip") {
-    const byCity = {};
-    state.cart.forEach((it) => {
-      (byCity[it.city_name] = byCity[it.city_name] || []).push(it);
-    });
-    pane.innerHTML = `
-      <h3 style="margin-bottom:8px">想去清单 (${state.cart.length})
-        <button class="btn sm danger" style="float:right" onclick="clearCart()">清空</button>
-      </h3>
-      ${modeToggle}
-      <div class="cart-actions">${daysSel}${styleSel}
-        <label style="display:block;margin-top:6px"><input type="checkbox" id="close-loop" ${state.closeLoop ? 'checked' : ''} onchange="state.closeLoop=this.checked"> 🔁 闭合环线(终点返回起点)</label>
-        <label style="display:block;margin-top:6px">🚩 出发地
-          <input id="start-city" list="city-list" placeholder="如:兰州" value="${esc(state.roadStartCity)}" oninput="state.roadStartCity=this.value" style="width:120px;padding:5px 8px;border:1px solid var(--border);border-radius:8px">
-          <datalist id="city-list">${state.cities.map((c) => `<option value="${esc(c.name)}">`).join("")}</datalist>
-        </label>
-      </div>
-      <div class="city-group-title">🚗 自驾模式:将全部地点串联成一条路线(跨城市)</div>
-      ${Object.entries(byCity).map(([city, items]) => `
-        <div class="city-group-title">🏙 ${esc(city)} (${items.length})</div>
-        ${items.map((it) => `
-          <div class="cart-row">
-            <div class="info"><div class="name">${esc(it.name)}</div></div>
-            <button class="btn sm danger" onclick="removeFromCart(${it.spot_id})">移除</button>
-          </div>`).join("")}
-      `).join("")}
-      <button class="btn primary" style="margin-top:10px" onclick="generateRoadtrip()">
-        🚗 生成自驾路线</button>`;
+  const road = planMode === 'roadtrip';
+  const groups = new Map();
+  for (const it of state.cart) {
+    if (!groups.has(it.city_name)) groups.set(it.city_name,[]);
+    groups.get(it.city_name).push(it);
+  }
+  const options = (max,n) => Array.from({length:max},(_,i)=>`<option value="${i+1}" ${n===i+1?'selected':''}>${i+1}天</option>`).join('');
+  const rec = state.cityRec;
+  const chain=cityChain();
+  previewCityChain(chain);
+  pane.innerHTML = `<div class="section-title"><h2>行程设置</h2><button onclick="browseCities()">＋ 添加地点</button></div>
+    <div class="trip-mode">
+      <button aria-pressed="${!road}" onclick="setPlanMode('city')">城市游</button>
+      <button aria-pressed="${road}" onclick="setPlanMode('roadtrip')">自驾游</button>
+    </div>
+    <div class="trip-fields">
+      <label>出发地${road ? `<input id="start-city" list="city-list" placeholder="选填" value="${esc(state.roadStartCity)}" oninput="state.roadStartEdited=true;state.roadStartCity=this.value">` : cityPlanWorkspaceHtml()}</label>
+      <datalist id="city-list">${state.cities.map(c=>`<option value="${esc(c.name)}">`).join('')}</datalist>
+      <label>游玩天数<select id="days" onchange="syncPlanDays()">${options(30,state.planDays)}</select></label>
+      <label>旅行风格<select id="style" onchange="state.planStyle=this.value">${['轻松','紧凑','亲子'].map(s=>`<option ${s===state.planStyle?'selected':''}>${s}</option>`).join('')}</select></label>
+    </div>
+    ${road ? `<label class="return-trip"><input type="checkbox" id="close-loop" ${state.closeLoop?'checked':''} onchange="state.closeLoop=this.checked"> 终点返回出发地</label>` :
+    `<div class="city-tools">${groups.size>1?'<button onclick="getCityRecommend()">推荐顺序与天数</button>':''}${groups.size===1?'<button onclick="TravelRail.open()">查询铁路交通 →</button>':''}</div>
+    <div id="city-rec">${rec?.warn?esc(rec.warn):''}</div>`}
+    ${road?'':chainHtml(chain)}
+    ${(road?[...groups]:chain.order.map(c=>[c,groups.get(c)])).map(([city,items])=>`<section class="cart-city">
+      <div><h3>${esc(city)} <small>${items.length} 处</small></h3>
+      ${!road && groups.size===1 && state.cityDays[city] ? `<select id="city-days-${esc(city)}" aria-label="${esc(city)}天数" onchange="setCityDays(this.id.slice(10),this.value)"><option value="0">自动分配</option>${options(state.planDays,state.cityDays[city])}</select>`:''}
+      ${groups.size>1 ? `<button data-city="${esc(city)}" onclick="removeCityFromCart(this.dataset.city)">移除城市</button>`:''}</div>
+      ${items.map(it=>`<div class="cart-stop"><button onclick="openSpot(${it.spot_id})">${esc(it.name)}</button><button aria-label="移除${esc(it.name)}" onclick="removeFromCart(${it.spot_id})">×</button></div>`).join('')}
+    </section>`).join('')}
+    <div class="generate-bar"><button class="btn" onclick="if(confirm('清空想去清单？'))clearCart()">清空</button>
+    <button class="btn primary" onclick="${road?'generateRoadtrip':'generateCityTour'}()">生成${road?'自驾':'旅行'}方案 →</button></div>`;
+}
+
+function planningSnapshot() {
+  return JSON.stringify([planMode,state.cart.map(it=>it.spot_id),state.planDays,state.planStyle,
+    state.cityStartCity,state.roadStartCity,state.closeLoop,state.cityDays,state.cityOrder,state.startDate,state.cityRail,explore.request]);
+}
+
+function finishPlanning(snapshot, title, plans, current = state.tab==='cart' && snapshot===planningSnapshot()) {
+  if (!current || state.workbench?.storageError) {
+    state.pendingPlans = {title,plans};
+    const progress = $('#planning-progress');
+    progress.hidden = false;
+    progress.innerHTML = '<button onclick="showPendingPlans()">上次提交的方案已生成，点击查看 →</button>';
     return;
   }
+  renderPlans(title,plans);
+  if (plans[0]?.route?.length) drawRouteOnMap(plans[0]);
+}
+
+function showPendingPlans() {
+  if (!state.pendingPlans) return;
+  if (state.workbench?.storageError) return flash('请先保存当前草稿，避免丢失编辑');
+  const {title,plans} = state.pendingPlans;
+  state.pendingPlans = null;
+  $('#planning-progress').hidden = true;
+  renderPlans(title,plans);
+  if (plans[0]?.route?.length) drawRouteOnMap(plans[0]);
+  else renderChinaMap();
 }
 
 async function generateCityTour() {
@@ -1136,106 +1272,68 @@ async function generateCityTour() {
   // 城市模式:每城天数可调;无闭环/出发点(那是自驾模式的)
   // 若已有推荐结果(state.cityRec),直接按推荐生成
   const rec = state.cityRec;
-  let cityDays = rec ? rec.city_days : Object.fromEntries(Object.entries(state.cityDays)
+  const cityDays = rec ? rec.city_days : Object.fromEntries(Object.entries(state.cityDays)
     .filter(([city, days]) => days > 0 && state.cart.some(it => it.city_name === city)));
-  if (!rec) {
-    // 只收集清单里真实存在的城市(避免残留的旧下拉污染每城天数)
-    document.querySelectorAll("[id^='city-days-']").forEach((sel) => {
-      const cn = sel.id.replace("city-days-", "");
-      if (+sel.value > 0 && state.cart.some((it) => it.city_name === cn)) {
-        cityDays[cn] = +sel.value;
-      }
-    });
-  }
-  const startCity = ($("#plan-start") && $("#plan-start").value.trim()) || (rec ? rec.start_city : "");
-  // 总天数只有一个状态，页面上的两个下拉框只是同一个值的两个入口。
-  const days = rec
-    ? Object.values(rec.city_days).reduce((a, b) => a + b, 0)
-    : state.planDays;
+  const chain=cityChain();
+  const multi=chain.order.length>1;
+  if(multi && chain.order.every(c=>state.cityDays[c]) && chain.allocated<state.planDays) return flash('请分配剩余天数，或选择自动');
+  if(multi && chain.allocated>state.planDays) return flash('请增加天数或减少城市');
+  if(multi && chain.legs.some(l=>l.stale)) return flash('日期已变，请重选或移除车次');
+  const booked=multi?chain.legs.filter(l=>l.train):[];
+  const startCity = state.cityStartCity.trim();
+  const days = state.planDays;
   const body = {
     spot_ids: ids,
     days,
-    style: $("#style") ? $("#style").value : "轻松",
+    style: state.planStyle,
     close_loop: false,
-    city_days: Object.keys(cityDays).length ? cityDays : null,
+    city_days: multi ? chain.days : Object.keys(cityDays).length ? cityDays : null,
+    city_order: multi ? chain.order : null,
+    start_date: multi && state.startDate || null,
+    rail_transfers: booked.map(({from,to,train})=>({
+      from_city:from,to_city:to,origin:train.from,destination:train.to,date:train.date,
+      trains:train.legs.map(l=>l.train).join('/'),departure:train.legs[0].departure,arrival:train.legs.at(-1).arrival,
+    })),
     start_city: startCity,
   };
   try {
+    if (state.workbench?.storageError) return flash('请先保存当前草稿，避免丢失编辑');
+    const snapshot = planningSnapshot();
+    const destination = state.cart[0]?.city_name;
     const resp = await api("/api/plans/citytour", { method: "POST", body: JSON.stringify(body) });
-    const plans = resp.map((r) => r.plan);
-    renderPlans("城市之旅", plans);
-    if (plans[0]) drawRouteOnMap(plans[0]);
+    const plans = resp.map(r => {
+      const plan=withRailCities(r.plan,startCity,destination);
+      if (booked.length) {
+        if (!plan.daily.some(day=>day.transfer && !day.transfer.estimated)) throw Error('请重新启动新版服务以同步铁路时间');
+        plan.rail_journeys=booked.map(l=>l.train);
+        for(const {day,train} of booked) for(const d of plan.daily.slice(day-1)) {
+          if(!d.transfer || d.transfer.estimated || d.transfer.journeyId) break;
+          if(d.day!==day && !d.transfer.summary.startsWith('接续前日')) break;
+          d.transfer.journeyId=train.id;
+        }
+      }
+      if (multi) plan.start_date=body.start_date;
+      return plan;
+    });
+    finishPlanning(snapshot, "城市之旅", plans);
   } catch (e) {
     flash("生成失败: " + e.message);
   }
 }
 
-// ---------- 城市之旅规划工作台(城市 tab) ----------
-function cityPlanWorkspaceHtml() {
-  const byCity = {};
-  state.cart.forEach((it) => {
-    (byCity[it.city_name] = byCity[it.city_name] || []).push(it);
-  });
-  const chips = Object.keys(byCity).map((cn) => {
-    const c = state.cities.find((x) => x.name === cn);
-    const id = c ? c.id : 0;
-    return `<span class="chip city-chip" onclick="focusCity(${id})" title="点击定位到 ${esc(cn)}">
-      📍 ${esc(cn)} × ${byCity[cn].length}
-      <b class="chip-x" onclick="event.stopPropagation(); removeCityFromCart('${esc(cn)}')" title="移除该城">✕</b>
-    </span>`;
-  }).join(" ");
-  return `
-  <div class="panel-box plan-box">
-    <h4>🏙 城市之旅规划
-      <button class="btn sm primary" style="float:right" onclick="generateCityTour()">生成城市之旅</button>
-    </h4>
-    <div style="font-size:12px;color:var(--muted);margin:4px 0 8px">
-      已选城市: ${chips || '<span style="color:var(--muted)">(先去地图/城市页加入想玩的地方)</span>'}
-      <br>点击城市标签 → 地图自动切到该省并定位,同时列出有啥玩的;点 ✕ 移除该城;
-      加购物车后点「获取推荐」由算法分配每城天数与起始城市。
-    </div>
-    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-      <label style="font-size:12px">🚩 出发地
-        <input id="plan-start" list="plan-city-list" placeholder="如:兰州" value="${esc(state.cityStartCity)}" oninput="state.cityStartCity=this.value;state.cityRec=null" style="width:120px;padding:4px 8px;border:1px solid var(--border);border-radius:8px">
-        <datalist id="plan-city-list">${state.cities.map((c) => `<option value="${esc(c.name)}">`).join("")}</datalist>
-      </label>
-      <button class="btn sm" onclick="TravelRail.open()">铁路交通 →</button>
-      <label style="font-size:12px">📅 总天数
-        <select id="plan-days" onchange="syncPlanDays('ws')" style="padding:4px 8px;border:1px solid var(--border);border-radius:8px">
-          ${Array.from({length: 30}, (_, i) => i + 1).map((d) => `<option value="${d}" ${d === state.planDays ? "selected" : ""}>${d} 天</option>`).join("")}
-        </select>
-      </label>
-      <button class="btn sm" onclick="getCityRecommend()">🤖 获取推荐(每城几天 · 从哪开始)</button>
-    </div>
-    <div id="city-rec" style="margin-top:8px"></div>
-  </div>`;
-}
 
-// 清单 tab「天数」与工作台「总天数」共享同一个状态。页面切换会重建 DOM，
-// 因此不能只在两个同时存在时互相写值。
-function syncPlanDays(from) {
-  const cart = $("#days");
-  const ws = $("#plan-days");
-  const source = from === "cart" ? cart : ws;
-  if (!source) return;
-  const value = Number(source.value);
-  if (!Number.isInteger(value) || value < 1 || value > 30) return;
-  const changed = state.planDays !== value;
+function syncPlanDays() {
+  const value = Number($('#days')?.value);
+  if (!Number.isInteger(value) || value < 1 || value > 30 || value === state.planDays) return;
   state.planDays = value;
-  if (cart) cart.value = String(value);
-  if (ws) ws.value = String(value);
-  // 已得到的“每城几天”推荐依赖总天数；变更后必须作废，避免旧推荐继续参与生成。
-  if (changed && state.cityRec) {
+  if (state.cityRec) {
+    for (const city of Object.keys(state.cityDays)) state.cityDays[city] = 0;
     state.cityRec = null;
-    const rec = $("#city-rec");
-    if (rec) rec.innerHTML = `<div class="empty-hint">总天数已更新，请重新获取推荐</div>`;
   }
-  if (changed) {
-    for (const city of Object.keys(state.cityDays)) {
-      if (state.cityDays[city] > value) state.cityDays[city] = 0;
-    }
-    if ($('#tab-cart')?.classList.contains('active')) renderCart();
+  for (const city of Object.keys(state.cityDays)) {
+    if (state.cityDays[city] > value) state.cityDays[city] = 0;
   }
+  if ($('#tab-cart')?.classList.contains('active')) renderCart();
 }
 
 async function getCityRecommend() {
@@ -1244,28 +1342,20 @@ async function getCityRecommend() {
     flash("清单为空,先加入想去的地方");
     return;
   }
-  const startCity = ($("#plan-start") && $("#plan-start").value.trim()) || "";
+  const startCity = state.cityStartCity.trim();
   const total = state.planDays;
+  const previous = JSON.stringify(state.cityDays);
   try {
     const rec = await api("/api/plans/cityplan-recommend", {
       method: "POST",
       body: JSON.stringify({ spot_ids: ids, total_days: total, start_city: startCity }),
     });
+    if (ids.join() !== state.cart.map(it=>it.spot_id).join() || total !== state.planDays ||
+        startCity !== state.cityStartCity.trim() || planMode !== 'city' || previous !== JSON.stringify(state.cityDays)) return;
     state.cityRec = rec;
-    const daysHtml = Object.entries(rec.city_days)
-      .map(([c, d]) => `<span class="chip city-chip">${esc(c)} ${d}天</span>`)
-      .join(" ");
-    $("#city-rec").innerHTML = `
-      <div class="rec-box">
-        ${rec.warn ? `<div class="rec-warn">${esc(rec.warn)}</div>` : ""}
-        <div><b>🚩 起始城市:</b> ${esc(rec.start_city)} — ${esc(rec.start_reason)}</div>
-        <div style="margin-top:4px"><b>🗺 游玩顺序:</b> ${rec.order.map((c) => esc(c)).join(" → ")}</div>
-        <div style="margin-top:4px"><b>📅 每城天数:</b> ${daysHtml}</div>
-        <div class="rec-reasons" style="margin-top:4px;font-size:12px;color:var(--muted)">
-          ${Object.entries(rec.reasons.days || {}).map(([c, r]) => `· ${esc(c)}: ${esc(r)}`).join("<br>")}
-        </div>
-        <button class="btn sm primary" style="margin-top:8px" onclick="generateCityTour()">✅ 按推荐生成城市之旅</button>
-      </div>`;
+    state.cityOrder=[...rec.order];
+    state.cityDays = {...rec.city_days};
+    renderCart();
   } catch (e) {
     flash("获取推荐失败: " + e.message);
   }
@@ -1279,22 +1369,15 @@ async function removeCityFromCart(cityName) {
     } catch (e) { /* 单项删除失败继续 */ }
   }
   await loadCart();
-  renderCities(null);   // 刷新工作台 chips
+  delete state.cityDays[cityName];
   flash(`已移除 ${cityName} 的 ${items.length} 项`);
 }
 
 async function focusCity(cityId) {
   const city = state.cities.find((c) => c.id === cityId);
   if (!city) return;
-  // 地图自动切到该省份
-  if (mapLevel !== "province" || currentProvince !== city.province) {
-    await renderProvinceMap(city.province);
-  }
-  // 定位到城市并放大
-  chart.setOption({ geo: { center: [city.lng, city.lat], zoom: 22 } });
-  // 切到该城市页,列出有啥玩的
+  if (mapLevel !== "province" || currentProvince !== city.province) renderProvinceMap(city.province);
   await openCity(cityId);
-  switchTab("spots");
 }
 
 function drawRoute(i) {
@@ -1307,20 +1390,22 @@ async function generateRoadtrip() {
     flash("自驾模式至少需要 2 个景区");
     return;
   }
-  const closeLoop = $("#close-loop") ? $("#close-loop").checked : true;
-  const startCity = $("#start-city") ? $("#start-city").value.trim() : "";
+  const closeLoop = state.closeLoop;
+  const startCity = state.roadStartCity.trim();
   const body = {
     spot_ids: ids,
-    days: +($("#days") ? $("#days").value : 5),
-    style: $("#style") ? $("#style").value : "轻松",
+    days: state.planDays,
+    style: state.planStyle,
     close_loop: closeLoop,
     start_city: startCity,
   };
   try {
+    if (state.workbench?.storageError) return flash('请先保存当前草稿，避免丢失编辑');
+    const snapshot = planningSnapshot();
+    const destination = state.cart[0]?.city_name;
     const resp = await api("/api/plans/roadtrip", { method: "POST", body: JSON.stringify(body) });
-    const plans = resp.map((r) => r.plan);
-    renderPlans("自驾路线", plans);
-    if (plans[0]) drawRouteOnMap(plans[0]);   // 生成后自动画在地图上
+    const plans = resp.map(r => withRailCities(r.plan, startCity, destination));
+    finishPlanning(snapshot, "自驾路线", plans);
   } catch (e) {
     flash("生成失败: " + e.message);
   }
@@ -1347,18 +1432,20 @@ async function generatePlans(cityName) {
 
 function renderPlans(cityName, plans) {
   window.TravelMode?.refresh();
+  $("#tab-plans").scrollTop = 0;
+  state.workbench = null;
   lastPlans = plans;
   const pane = $("#tab-plans");
   pane.innerHTML = `
-    <h3 style="margin-bottom:8px">${esc(cityName)} · 行程方案(${plans.length} 套可选)</h3>
+    <div class="section-title"><h2>${esc(cityName)}</h2><small>${plans.length} 套方案</small></div>
     ${hasWorkbenchDraft() ? '<div class="workshop-resume"><span>你还有一份编辑草稿</span><button class="btn sm" onclick="restoreWorkbenchDraft()">继续编辑 →</button></div>' : ''}
     ${plans.map((p, i) => `
       <div class="plan-card">
-        <h4>${esc(p.name)}</h4>
+        <h4><span class="plan-number">${String(i+1).padStart(2,0)}</span>${esc(p.name.replace(/^[ABC]\s*\|\s*/, ""))}</h4>
         <div class="summary">${esc(String(p.summary || '').split(/\s*\|\s*每日[:：]/)[0])}</div>
         <div class="plan-origin ${p.generation?.state === 'fallback' ? 'failed' : ''}">${esc(p.generation?.message || p.source || '本地规划')}</div>
-        ${p.unscheduled?.length ? `<details class="plan-origin failed"><summary>${p.unscheduled.length} 项未排入当前天数 · 查看备选</summary>${p.unscheduled.map(it => `<div>${esc(it.spot)} — ${esc(it.why)}</div>`).join('')}</details>` : ''}
-        <div class="plan-actions"><button class="btn sm accent" onclick="openPlanWorkbench(${i})">进入行程工作坊 →</button><button class="btn sm" onclick="openPlanWorkbench(${i});TravelRail.open({scope:'workbench'})">选择铁路</button></div>
+        ${p.unscheduled?.length ? `<details class="plan-origin failed"><summary>${p.route_incomplete && p.required_days ? '全程预计需 '+p.required_days+' 天' : p.unscheduled.length+' 项未排入'} · 查看备选</summary>${p.unscheduled.map(it => `<div>${esc(it.spot)} — ${esc(it.why)}</div>`).join('')}</details>` : ''}
+        <div class="plan-actions"><button class="btn sm accent" onclick="openPlanWorkbench(${i})">编辑方案 →</button><button class="btn sm" onclick="openPlanWorkbench(${i});TravelRail.open({scope:'workbench'})">选择铁路</button></div>
         <details class="plan-preview"><summary>查看每日安排与原建议</summary>
         ${p.route && p.route.length ? `
           <div class="route-strip">${p.route.map((l) => {
@@ -1367,29 +1454,29 @@ function renderPlans(cityName, plans) {
             return `<div><span>${esc(l.from_city)} <b>${esc(l.from)}</b></span> → <span><b>${esc(l.to)}</b> <em>${l.km}km/${l.hours}h</em></span>
               <div class="route-tr">${p.planning_mode === 'roadtrip' ? '🚗' : '↔'} ${esc(p.planning_mode === 'roadtrip' ? tr.driving || '自驾（估算）' : tr.rail || '城际交通需核实')}${trTxt}</div></div>`;
           }).join("")}</div>
-          <button class="btn sm primary" onclick="drawRoute(${i})">🗺 在地图查看此路线</button>` : ""}
+          <button class="btn sm primary" onclick="drawRoute(${i})">查看路线</button>` : ""}
         ${(p.daily || []).map((day) => `
           <div class="day-block">
-            <div class="day-title">第 ${day.day} 天</div>
-            ${day.note ? `<div class="day-note">${esc(day.note)}</div>` : ""}
+            <div class="day-title">第 ${day.day} 天 ${esc(day.city_name)}</div>
+            ${day.transfer && !day.transfer.estimated ? `<div class="day-connection">${esc(day.transfer.summary)} · ${esc(day.transfer.detail)}</div>` : ""}${day.note ? `<div class="day-note">${esc(day.note)}</div>` : ""}
             ${(day.items || []).map((it) =>
-              `<div class="item">${it.time ? `<span class="time-chip">🕐${esc(it.time)}</span> ` : ""}${esc(it.spot)} <span class="why">— ${esc(it.why)}</span>
+              `<div class="item">${it.time ? `<span class="time-chip">${esc(it.time)}</span> ` : ""}${esc(it.spot)} <span class="why">— ${esc(it.why)}</span>
                 ${it.time_reason ? `<br/><span class="time-note">${esc(it.time_reason)}</span>` : ""}</div>`).join("")}
             ${day.next_transport ? `
-              <div class="stay-line tr">🚄 次日转场参考 <b>${esc(day.next_transport.to)}</b>:
+              <div class="stay-line tr">次日转场参考 <b>${esc(day.next_transport.to)}</b>:
                 ${esc(day.next_transport.rail || `自驾 ${day.next_transport.km}km`)} · 建议:${esc(day.next_transport.recommend || "高铁")}</div>` : ""}
             ${day.stay ? `
-              <div class="stay-line">🏨 住: <b>${esc(day.stay.area_label || day.stay.town)}</b> · ${esc(day.stay.price)} · 距当日终点 ${day.stay.km_from_last}km
+              <div class="stay-line">住: <b>${esc(day.stay.area_label || day.stay.town)}</b> · ${esc(day.stay.price)} · 距当日终点 ${day.stay.km_from_last}km
                 <br/><span class="stay-note">${esc(day.stay.fit_note || day.stay.note)}</span></div>` : ""}
             ${day.foods && day.foods.dishes && day.foods.dishes.length ? `
-              <div class="day-food">🍜 必吃: ${day.foods.dishes.map((d) => `${esc(d.name)} ¥${d.price_low || ""}-${d.price_high || ""}`).join("、")}
-              ${day.foods.streets && day.foods.streets.length ? `<br/>🏮 美食街: ${day.foods.streets.map((s) => esc(s.name)).join("、")}` : ""}</div>` : ""}
+              <div class="day-food">必吃: ${day.foods.dishes.map((d) => `${esc(d.name)} ¥${d.price_low || ""}-${d.price_high || ""}`).join("、")}
+              ${day.foods.streets && day.foods.streets.length ? `<br/>美食街: ${day.foods.streets.map((s) => esc(s.name)).join("、")}` : ""}</div>` : ""}
           </div>`).join("")}
-        ${(p.tips || []).length ? `<div class="tips"><b>💡 提示</b><br/>${p.tips.map((t) => esc(t)).join("<br/>")}</div>` : ""}
+        ${(p.tips || []).length ? `<div class="tips"><b>提示</b><br/>${p.tips.map((t) => esc(t)).join("<br/>")}</div>` : ""}
         </details>
       </div>`).join("")}
     <div style="text-align:center;margin-top:6px">
-      <button class="btn sm" onclick="renderCart(); switchTab('cart')">← 返回清单调整</button>
+      <button class="btn sm" onclick="${plans[0]?.loop_name ? 'selectLoop('+state.loopsCache.findIndex(l=>l.name===plans[0].loop_name)+')' : "goPlanning('cart')"}">← ${plans[0]?.loop_name?'返回环线':'返回清单'}</button>
     </div>`;
   switchTab("plans");
 }
@@ -1414,7 +1501,7 @@ function closePlanWorkbench() {
   persistWorkbenchDraft();
   state.workbench = null;
   if (lastPlans.length) renderPlans("已生成", lastPlans);
-  else renderSavedPlanLibrary();
+  else { renderSavedPlanLibrary(); switchTab("plans"); }
 }
 
 
@@ -1436,36 +1523,42 @@ function finalPlan() {
 function openFinalPlanWorkbench() {
   const plan = finalPlan();
   if (!plan) return flash("还没有最终行程");
-  beginWorkbench(plan, null);
+  beginWorkbench(withRailCities(plan), null);
 }
 
 function renderTrip() {
   const pane = $("#tab-trip");
+  pane.scrollTop = 0;
   const plan = finalPlan();
+  if (chart) {
+    if (plan?.route?.length && !plan.workshop_changed) drawRouteOnMap(plan);
+    else renderChinaMap();
+  }
   if (!plan) {
-    pane.innerHTML = `<div class="empty-hint">还没有最终行程。先在“方案”里微调一套方案，再点“设为最终行程”。</div>${window.TravelRail?.section() || ''}`;
+    pane.innerHTML = `<div class="empty-hint">还没有确认的行程。<br><button class="btn primary" onclick="goPlanning('cart')">去规划行程 →</button></div>${window.TravelRail?.section() || ''}`;
     return;
   }
   normalizedWorkbenchDays(plan);
   pane.innerHTML = `
-    <div class="final-trip-head"><div><div class="eyebrow">最终版本</div><h3>${esc(plan.name || "我的行程")}</h3><p>${esc(plan.summary || "已选定的专属行程")}</p></div>
-      <div class="workbench-head-actions"><button class="btn sm" onclick="openFinalPlanWorkbench()">继续编辑</button><button class="btn sm primary" onclick="exportFinalPlanPdf()">导出 PDF</button>${plan.route?.length ? '<button class="btn sm primary" onclick="drawRouteOnMap(finalPlan())">🗺 查看路线</button>' : ""}</div></div>
-    <div class="final-trip-note">这是你确认的唯一行程，之后仍可继续编辑。<button class="workshop-text-btn" onclick="printFinalPlan()">打印另存</button></div>
+    <div class="final-trip-head"><div><div class="eyebrow">已确认 · ${plan.daily.length} 天</div><h3>${esc(plan.name || "我的行程")}</h3><p>${esc(String(plan.summary || "").split(/\s*\|\s*每日[:：]/)[0])}</p></div>
+      <div class="workbench-head-actions"><button class="btn sm" onclick="openFinalPlanWorkbench()">继续编辑</button><button class="btn sm primary" onclick="exportFinalPlanPdf()">导出 PDF</button>${plan.route?.length ? '<button class="btn sm" onclick="drawRouteOnMap(finalPlan())">查看路线</button>' : ""}<button class="workshop-text-btn" onclick="printFinalPlan()">打印</button></div></div>
+
     ${window.TravelRail?.section(plan, 'final') || ''}
     ${plan.workshop_changed ? '<div class="workshop-review-note">安排已手动调整，原路线、住宿与交通推算不再作为当前结果，请出发前核实。</div>' : ''}
-    ${(plan.daily || []).map((day) => `<section class="final-day"><div class="workbench-day-title">第 ${day.day} 天</div>${day.note ? `<div class="day-note">${esc(day.note)}</div>` : ""}
-      ${(day.items || []).length ? day.items.map((item) => `<div class="item">${item.time ? `<span class="time-chip">🕐${esc(item.time)}</span> ` : ""}${esc(item.spot)}${item.why ? ` <span class="why">— ${esc(item.why)}</span>` : ""}</div>`).join("") : '<div class="workbench-empty">当天未安排景点</div>'}
-      ${day.stay ? `<div class="stay-line">🏨 住：<b>${esc(day.stay.area_label || day.stay.town)}</b> · ${esc(day.stay.price || "")}</div>` : ""}
-      ${day.foods?.dishes?.length ? `<div class="day-food">🍜 必吃：${day.foods.dishes.map((dish) => esc(dish.name)).join("、")}</div>` : ""}
+    ${(plan.daily || []).map((day) => `<section class="final-day"><div class="workbench-day-title">第 ${day.day} 天 ${esc(day.city_name)}</div>${window.TravelRail?.dayHtml?.(plan,day.day)||''}${day.transfer && !day.transfer.estimated ? `<div class="day-connection">${esc(day.transfer.summary)} · ${esc(day.transfer.detail)}</div>` : ""}${day.note ? `<div class="day-note">${esc(day.note)}</div>` : ""}
+      ${(day.items || []).length ? day.items.map((item) => `<div class="item">${item.time ? `<span class="time-chip">${esc(item.time)}</span> ` : ""}${esc(item.spot)}${item.why ? ` <span class="why">— ${esc(item.why)}</span>` : ""}</div>`).join("") : '<div class="workbench-empty">当天未安排景点</div>'}
+      ${day.next_transport ? `<div class="stay-line tr">次日去${esc(day.next_transport.to)} · ${esc(day.next_transport.rail || day.next_transport.recommend || "需核实交通")}</div>` : ""}
+      ${day.stay ? `<div class="stay-line">住：<b>${esc(day.stay.area_label || day.stay.town)}</b> · ${esc(day.stay.price || "")}</div>` : ""}
+      ${day.foods?.dishes?.length ? `<div class="day-food">必吃：${day.foods.dishes.map((dish) => esc(dish.name)).join("、")}</div>` : ""}
     </section>`).join("")}
-    ${(plan.tips || []).length ? `<div class="tips"><b>💡 出行提醒</b><br>${plan.tips.map((tip) => esc(tip)).join("<br>")}</div>` : ""}`;
+    ${(plan.tips || []).length ? `<div class="tips"><b>出行提醒</b><br>${plan.tips.map((tip) => esc(tip)).join("<br>")}</div>` : ""}`;
 }
 
 
 function openSavedPlanWorkbench(index) {
   const saved = savedWorkbenchPlans()[index];
   if (!saved?.plan) return flash("本机方案不存在或已损坏");
-  beginWorkbench(saved.plan, null);
+  beginWorkbench(withRailCities(saved.plan), null);
 }
 
 function renderSavedPlanLibrary() {
@@ -1474,21 +1567,20 @@ function renderSavedPlanLibrary() {
   const draftBanner = hasWorkbenchDraft() ? '<div class="workshop-resume"><span>上次的编辑草稿已保留</span><button class="btn sm" onclick="restoreWorkbenchDraft()">继续编辑 →</button></div>' : '';
   pane.innerHTML = draftBanner + (saved.length ? `
     <h3 style="margin-bottom:8px">本机保存的行程</h3>
-    <div class="summary" style="margin-bottom:10px">仅保存在当前浏览器；登录与云同步上线后可跨设备使用。</div>
-    ${saved.map((entry, index) => `<div class="plan-card"><h4>${esc(entry.plan?.name || "未命名行程")}</h4><div class="summary">${esc(entry.plan?.summary || "")}</div><div class="summary">保存时间：${new Date(entry.saved_at).toLocaleString()}</div><button class="btn sm accent" onclick="openSavedPlanWorkbench(${index})">🛠 打开工作台</button></div>`).join("")}`
+    <div class="summary" style="margin-bottom:10px">保存在当前浏览器。</div>
+    ${saved.map((entry, index) => `<div class="plan-card"><h4>${esc(entry.plan?.name || "未命名行程")}</h4><div class="summary">${esc(entry.plan?.summary || "")}</div><div class="summary">保存时间：${new Date(entry.saved_at).toLocaleString()}</div><button class="btn sm accent" onclick="openSavedPlanWorkbench(${index})">打开工作台</button></div>`).join("")}`
     : '<div class="empty-hint">先生成一套行程方案，再进入行程工作坊。</div>');
 }
 
 
 // ---------- 事件绑定 ----------
-document.querySelectorAll(".tabs button[data-tab]").forEach((b) => {
-  b.addEventListener("click", () => {
-    switchTab(b.dataset.tab);
-    if (b.dataset.tab === "cart") renderCart();
-    if (b.dataset.tab === "loops") renderLoops();
-    if (b.dataset.tab === "spots" && !state.currentSpots.length && !state.detail) renderSpots();
-    if (b.dataset.tab === "plans" && !state.workbench && !lastPlans.length) renderSavedPlanLibrary();
-    if (b.dataset.tab === "trip") renderTrip();
+document.querySelectorAll('[data-icon]').forEach(el=>el.innerHTML=icon(el.dataset.icon));
+document.querySelectorAll('.tabs button[data-tab]').forEach(b => {
+  b.addEventListener('click', () => {
+    if (b.dataset.tab === 'cities') return browseCities();
+    if (b.dataset.tab === 'cart') return goPlanning('cart');
+    renderTrip();
+    switchTab('trip');
   });
 });
 

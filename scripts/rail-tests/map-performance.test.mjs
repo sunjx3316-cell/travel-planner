@@ -61,3 +61,12 @@ test('city picking follows the cached image while panning and zooming before the
   map.pick(hit.x*ratio+map.tx-view.tx*ratio,hit.y*ratio+map.ty-view.ty*ratio);
   assert.equal(picked,'甲');map.finishInteraction();flush();
 });
+
+test('coincident station names use distinct label anchors',()=>{
+  const {map}=fixture(), labels=[];
+  map.stationPoints[1]=map.stationPoints[0];
+  map.sceneCtx.fillText=(name,x,y)=>{if(['甲','乙'].includes(name))labels.push([x,y]);};
+  map.drawScene();
+  assert.equal(labels.length,2);
+  assert.notDeepEqual(labels[0],labels[1]);
+});

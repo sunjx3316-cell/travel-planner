@@ -44,8 +44,8 @@ export function initComparison({network,readEditor,loadEditor,newEditor,preview,
       const options=state(p).options;
       const next=finalizeDecision(network,workspace(),p,route,rules);commit(next,'finals');states.clear();activeId=null;removed=null;$('undo-plan').hidden=true;
       onFinal?.(route,options,rules);
-      if (embedded) publishSavedFinal(next.finals[0]);
-      $('plan-name').value=nextName();$('save-plan').textContent='加入对比库';$('comparison-page').scrollTop=0;toast('最终行程已保存，对比库已清空。');
+      if (embedded) publishSavedFinal(next.finals[0],network);
+      $('plan-name').value=nextName();setSaveLabels();$('comparison-page').scrollTop=0;toast('最终行程已保存，对比库已清空。');
     }catch(e){toast(e.message);}
   }
   function renderDecisionStep(){
@@ -72,27 +72,31 @@ export function initComparison({network,readEditor,loadEditor,newEditor,preview,
         try{commit({...workspace(),finals:next},'finals');}catch(e){deletedFinal=undo;throw e;}
         toast('已恢复这条已定行程。');
       }catch(e){toast(e.message);}},
-      onTravel:embedded ? id=>{try{publishSavedFinal(finals.find(f=>f.id===id));}catch(e){toast(e.message);}} : null,
+      onTravel:embedded ? id=>{try{publishSavedFinal(finals.find(f=>f.id===id),network);}catch(e){toast(e.message);}} : null,
       onLibrary:()=>{view='library';render();},onRecover:()=>{try{commit(recoverComparison(workspace()),'library');toast('已恢复对比库，最终行程仍保留。');}catch(e){toast(e.message);}},
       onPreview:id=>{try{const f=finals.find(f=>f.id===id),r=restorePlan(network,f.plan);showPreview(priceRoute(network,r.route,r.options,quotes),r.options,f.plan.name+' · 已定行程');}catch(e){toast(e.message);}},
       onCopy:async id=>{try{await navigator.clipboard.writeText(finalText(finals.find(f=>f.id===id)));toast('最终行程已复制。');}catch{toast('复制失败，可以使用导出文本。');}},
       onExport:id=>{const f=finals.find(f=>f.id===id),url=URL.createObjectURL(new Blob([finalText(f)],{type:'text/plain;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download='山海铁道-'+f.itinerary.date+'.txt';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}});
   }
   function nextName(){let i=0;while(plans.some(p=>p.name==='方案 '+String.fromCharCode(65+i)))i++;return '方案 '+String.fromCharCode(65+i);}
-  function updateCount(){$('compare-tab').textContent=`03 方案对比${plans.length?' · '+plans.length:''}`;$('open-comparison').textContent=`统一匹配 / 对比（${plans.length}）`;$('saved-count').textContent=`${plans.length} / ${MAX_PLANS} · 保存在当前浏览器`;}
-  function save(andNew=false){
+  function updateCount(){$('compare-tab').textContent=`方案对比${plans.length?' · '+plans.length:''}`;$('open-comparison').textContent=`统一匹配 / 对比（${plans.length}）`;$('saved-count').textContent=`${plans.length} / ${MAX_PLANS} · 保存在当前浏览器`;}
+  function setSaveLabels(editing=false){
+    $('save-plan').textContent=editing?'更新对比方案':'加入对比库';
+    $('save-picked').textContent=editing?'更新方案':'保存方案';
+  }
+  function save(andNew=false,pickedOnly=false){
     try{
       const old=plans.find(p=>p.id===activeId);if(!old&&plans.length>=MAX_PLANS)throw new Error(`最多保存 ${MAX_PLANS} 个方案，可移除不需要的方案。`);
-      const data=readEditor(),p=savePlanRecord(network,{...data,name:$('plan-name').value},old);restorePlan(network,p);
+      const data=readEditor(pickedOnly),p=savePlanRecord(network,{...data,name:$('plan-name').value},old);restorePlan(network,p);
       const next=old?plans.map(x=>x.id===p.id?p:x):[...plans,p];states.delete(p.id);commit({...workspace(),plans:next},'library');activeId=p.id;
       toast(`已保存「${p.name}」${andNew?'，可以制作下一个方案。':'，可到方案对比中统一匹配。'}`);
-      if(andNew){activeId=null;$('plan-name').value=nextName();$('save-plan').textContent='加入对比库';newEditor();}else $('save-plan').textContent='更新对比方案';
+      if(andNew){activeId=null;$('plan-name').value=nextName();setSaveLabels();newEditor();}else setSaveLabels(true);
     }catch(e){toast(e.message);}
   }
   function show(){if(open&&!previewing)return;enter();open=true;previewing=false;document.body.classList.remove('comparison-preview','map-focus');document.body.classList.add('comparison-mode');$('comparison-page').hidden=false;$('compare-tab').classList.add('active');$('planner-tab').classList.remove('active');$('explore-tab').classList.remove('active');render();}
   function hide(){if(!open)return;stop(false);open=false;previewing=false;document.body.classList.remove('comparison-mode','comparison-preview');$('comparison-page').hidden=true;$('compare-tab').classList.remove('active');leave();}
-  function edit(p){try{const s=restorePlan(network,p);hide();activeId=p.id;$('plan-name').value=p.name;$('save-plan').textContent='更新对比方案';loadEditor(p,s.options);toast(`正在编辑「${p.name}」，加入对比库后更新此方案。`);}catch(e){toast(e.message);}}
-  function create(){hide();view='library';activeId=null;$('plan-name').value=nextName();$('save-plan').textContent='加入对比库';newEditor();}
+  function edit(p){try{const s=restorePlan(network,p);hide();activeId=p.id;$('plan-name').value=p.name;setSaveLabels(true);loadEditor(p,s.options);toast(`正在编辑「${p.name}」，加入对比库后更新此方案。`);}catch(e){toast(e.message);}}
+  function create(){hide();view='library';activeId=null;$('plan-name').value=nextName();setSaveLabels();newEditor();}
   function stop(notify=true){
     generation++;abort?.abort();matcher?.terminate();matcher=null;pending?.reject(new DOMException('Stopped','AbortError'));pending=null;
     for(const s of states.values())if(s.busy){s.busy=false;s.status=s.routes.length?'已停止，保留已匹配车次':'已停止，可重新匹配';}
@@ -173,24 +177,30 @@ export function initComparison({network,readEditor,loadEditor,newEditor,preview,
         ${r?`<div class="comparison-metrics"><div><small>总历时</small><strong>${duration(r.duration)}</strong></div><div><small>铁路票价</small><strong>${r.verified?'¥'+r.cost:'待核价'}</strong></div><div><small>换乘</small><strong>${r.transfers} 次 <em>${cross.length?'含 '+cross.length+' 次跨站':''}</em></strong></div></div><p class="comparison-clock">${time(r.departure)} 出发 <span>→</span> ${time(r.arrival)} 到达</p>`:'<div class="unmatched-plan"><strong>先存想法，再匹配车次。</strong><p>'+esc(p.waypoints.length?'途经 '+p.waypoints.map(w=>w.name).join(' → '):'按已保存的条件搜索')+`<br>已固定 ${p.legs.length} 段车次 · 最多 ${p.fields.transfers} 次换乘</p></div>`}
         ${cross.length?`<div class="comparison-cross"><strong>⚠ 同城跨站换乘</strong>${cross.map(t=>`<span>${esc(network.stops[t.from][1])} → ${esc(network.stops[t.to][1])} · 间隔 ${duration(t.minutes)}</span>`).join('')}<small>需自行安排出站、市内交通及进站，交通费另计。</small></div>`:''}
         ${r?`${s.routes.length>1?`<label class="candidate-picker">选择匹配结果 · ${s.routes.length} 条候选<select data-candidate="${esc(p.id)}" ${running?'disabled':''}>${options}</select></label>`:`<p class="single-candidate">${r.legs.map(l=>esc(l.train)).join(' → ')}</p>`}<details class="comparison-legs"><summary>展开 ${r.legs.length} 段车次</summary>${r.legs.map(l=>`<p><b>${esc(l.train)}</b> ${esc(network.stops[l.from][1])} → ${esc(network.stops[l.to][1])}<small>${time(l.departure)} → ${time(l.arrival)} · ${l.fareVerified?l.seatName+' ¥'+l.cost:'待核价'}</small></p>`).join('')}</details>`:''}
-        ${risk?`<p class="library-risk"><span class="risk-badge risk-${risk.level}">${risk.label}</span>${risk.minimumMargin===null?'无需中转':'最紧换乘：'+(risk.minimumMargin<0?'不足 '+(-risk.minimumMargin):'余 '+risk.minimumMargin)+' 分钟'}</p>`:''}<p class="plan-status ${s.error?'error':''}" role="status">${esc(s.status)}${s.limited?' · 已达搜索上限，仅比较已探索候选':''}</p><div class="comparison-card-actions"><button data-analyze-plan="${esc(p.id)}" ${!r||running?'disabled':''}>开始对比 →</button><button data-preview-plan="${esc(p.id)}" ${!r||running?'disabled':''}>地图 / 线路</button></div><details class="plan-more"><summary>编辑与更多操作</summary><div class="comparison-card-secondary"><button data-edit-plan="${esc(p.id)}" ${running?'disabled':''}>继续编辑</button><button data-match-plan="${esc(p.id)}" ${running?'disabled':''}>${r?'重新匹配 / 核价':'匹配这条方案'}</button><button data-copy-plan="${esc(p.id)}" ${running?'disabled':''}>复制为新方案</button></div></details></article>`;
+        ${risk?`<p class="library-risk"><span class="risk-badge risk-${risk.level}">${risk.label}</span>${risk.minimumMargin===null?'无需中转':'最紧换乘：'+(risk.minimumMargin<0?'不足 '+(-risk.minimumMargin):'余 '+risk.minimumMargin)+' 分钟'}</p>`:''}<p class="plan-status ${s.error?'error':''}" role="status">${esc(s.status)}${s.limited?' · 已达搜索上限，仅比较已探索候选':''}</p><div class="comparison-card-actions">${r?`<button data-finalize-plan="${esc(p.id)}" ${running?'disabled':''}>选定此方案</button>`:''}<button data-analyze-plan="${esc(p.id)}" ${!r||running?'disabled':''}>详细对比</button><button data-preview-plan="${esc(p.id)}" ${!r||running?'disabled':''}>地图 / 线路</button></div><details class="plan-more"><summary>编辑与更多操作</summary><div class="comparison-card-secondary"><button data-edit-plan="${esc(p.id)}" ${running?'disabled':''}>继续编辑</button><button data-match-plan="${esc(p.id)}" ${running?'disabled':''}>${r?'重新匹配 / 核价':'匹配这条方案'}</button><button data-copy-plan="${esc(p.id)}" ${running?'disabled':''}>复制为新方案</button></div></details></article>`;
     }).join('')||'<div class="comparison-empty"><span>01 / 02 / 03…</span><h2>给不同的走法，各留一个位置。</h2><p>将自由编辑或智能推荐的路线加入对比库，<br>匹配后开始可视化对比。</p><button id="empty-new-plan">开始制作第一个方案 →</button></div>';
     $('empty-new-plan')?.addEventListener('click',create);
     $('comparison-grid').querySelectorAll('[data-plan]').forEach(card=>{const p=plans.find(p=>p.id===card.dataset.plan);card.querySelector('.plan-title').onchange=e=>{try{persist(plans.map(x=>x.id===p.id?{...x,name:e.target.value.trim().slice(0,40)||p.name}:x));if(activeId===p.id)$('plan-name').value=plans.find(x=>x.id===p.id).name;}catch(e){toast(e.message);}};});
     const bind=(attr,fn)=>$('comparison-grid').querySelectorAll('['+attr+']').forEach(b=>b.onclick=()=>fn(plans.find(p=>p.id===b.getAttribute(attr))));
+    bind('data-finalize-plan',p=>{
+      const route=p&&current(p);
+      if(!route||running)return;
+      const trains=route.legs.map(l=>l.train).join(' → ');
+      if(window.confirm(`选定「${p.name}」 · ${trains}？\n将保存到已定行程，并清空对比库全部 ${plans.length} 条方案（可恢复）。`))saveFinal(p.id);
+    });
     bind('data-edit-plan',edit);bind('data-match-plan',p=>match([p.id]));bind('data-analyze-plan',p=>startAnalysis(p.id));
     bind('data-preview-plan',p=>{const r=current(p);if(r)showPreview(r,state(p).options,p.name);});
     bind('data-copy-plan',p=>{try{if(plans.length>=MAX_PLANS)throw new Error(`最多保存 ${MAX_PLANS} 个方案。`);persist([...plans,{...structuredClone(p),id:crypto.randomUUID(),name:(p.name+' · 副本').slice(0,40)}]);}catch(e){toast(e.message);}});
-    bind('data-remove-plan',p=>{try{const index=plans.indexOf(p);persist(plans.filter(x=>x.id!==p.id));removed={p,index};$('undo-plan').hidden=false;if(activeId===p.id){activeId=null;$('plan-name').value=nextName();$('save-plan').textContent='加入对比库';}}catch(e){toast(e.message);}});
+    bind('data-remove-plan',p=>{try{const index=plans.indexOf(p);persist(plans.filter(x=>x.id!==p.id));removed={p,index};$('undo-plan').hidden=false;if(activeId===p.id){activeId=null;$('plan-name').value=nextName();setSaveLabels();}}catch(e){toast(e.message);}});
     $('comparison-grid').querySelectorAll('[data-candidate]').forEach(el=>el.onchange=()=>{const p=plans.find(p=>p.id===el.dataset.candidate),s=state(p);s.selected=Number(el.value);try{persist(plans.map(x=>x.id===p.id?{...x,choice:routeSelection(s.routes[s.selected])}:x));}catch(e){toast(e.message);render();}});
   }
-  $('save-plan').onclick=()=>save();$('save-new-plan').onclick=()=>save(true);$('open-comparison').onclick=show;$('compare-tab').onclick=show;
+  $('save-picked').onclick=()=>save(false,true);$('save-plan').onclick=()=>save();$('save-new-plan').onclick=()=>save(true);$('open-comparison').onclick=show;$('compare-tab').onclick=show;
   $('start-visual').onclick=()=>startAnalysis();$('library-view').onclick=()=>{view='library';render();};$('finals-view').onclick=()=>{stop(false);view='finals';render();};
   $('compare-back').onclick=hide;$('comparison-return').onclick=()=>{enter();previewing=false;document.body.classList.remove('comparison-preview');document.body.classList.add('comparison-mode');$('comparison-page').hidden=false;render();};
   $('compare-new').onclick=create;$('compare-group').onchange=render;$('compare-value').onchange=render;
   $('match-all').onclick=()=>match(plans.filter(p=>comparisonKey(p)=== $('compare-group').value).map(p=>p.id));$('stop-matching').onclick=()=>stop();
   $('undo-plan').onclick=()=>{if(!removed)return;try{const next=[...plans];next.splice(removed.index,0,removed.p);persist(next);removed=null;$('undo-plan').hidden=true;}catch(e){toast(e.message);}};
-  for(const id of ['save-plan','save-new-plan','open-comparison','compare-tab'])$(id).disabled=false;
+  for(const id of ['save-picked','save-plan','save-new-plan','open-comparison','compare-tab'])$(id).disabled=false;
   $('plan-name').value=nextName();render();
   // Expired quotes lose ranking eligibility even when the comparison page is left open.
   setInterval(()=>{if(open&&view!=='finals'&&!running&&!previewing&&!['INPUT','SELECT'].includes(document.activeElement?.tagName)&&pricingState()!==lastPricingState)render();},60000);

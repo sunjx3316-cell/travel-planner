@@ -29,7 +29,7 @@ function persistWorkbenchDraft() {
     wb.storageError = false;
   } catch (_) { wb.storageError = true; }
   const status = $('#workshop-save-status');
-  if (status) status.textContent = wb.storageError ? '本机存储失败，请勿关闭页面' : '草稿已自动保存在本机';
+  if (status) status.textContent = wb.storageError ? '本机存储失败，请勿关闭页面' : '已保存到本机';
 }
 
 function readWorkbenchDraft() {
@@ -64,6 +64,10 @@ function mutateWorkshop(change, affectedDays = [], render = true, editKey = null
     wb.plan.route = [];
     wb.plan.tips = [];
     wb.plan.daily.forEach(day => {
+      if (day.transfer?.estimated) {
+        day.note = (day.note || '').split('；').filter(t=>!t.startsWith(day.transfer.summary)).join('；');
+        delete day.transfer;
+      }
       delete day.stay; delete day.foods; delete day.next_transport;
       day.items.forEach(item => { delete item.time_reason; });
     });
@@ -191,43 +195,45 @@ function workshopTimeRange(text) {
   if (h1 > 23 || h2 > 23 || m1 > 59 || m2 > 59) return null;
   return [h1 * 60 + m1, h2 * 60 + m2];
 }
+const workshopPeriods={all_day:'全天', morning:'上午', afternoon:'下午', evening:'晚间', other:'待安排'};
 function workshopPeriod(item) {
   const text = String(item.time || '').trim();
-  if (/全天|待安排|晚上|夜|傍晚/.test(text)) return 'other';
-  if (/上午|早|中午/.test(text)) return 'morning';
+  if (/全天/.test(text)) return 'all_day';
+  if (/晚上|晚间|夜|傍晚|^(18|19|2[0-3])[:：]/.test(text)) return 'evening';
+  if (/上午|早|清晨|中午/.test(text)) return 'morning';
   if (/下午/.test(text)) return 'afternoon';
   const range = workshopTimeRange(text);
-  return range ? (range[0] < 720 ? 'morning' : range[0] < 1080 ? 'afternoon' : 'other') : 'other';
+  return range ? (range[0] < 720 ? 'morning' : range[0] < 1080 ? 'afternoon' : 'evening') : 'other';
 }
 function selectWorkshopCard(dayIndex, itemIndex) {
   if (state.workbench?.suppressClick) return;
   state.workbench.dayIndex = dayIndex;
   selectWorkbenchItem(itemIndex);
-  document.querySelector('.workshop-inspector')?.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+  document.querySelector('.studio-edit')?.scrollIntoView({behavior: 'smooth', block: 'nearest'});
 }
 function moveWorkshopCard(fromDay, fromIndex, toDay, period, beforeIndex = null) {
   const wb = state.workbench;
   const item = wb?.plan.daily[fromDay]?.items[fromIndex];
-  if (!item || !wb.plan.daily[toDay] || !['morning', 'afternoon', 'other'].includes(period)) return;
+  if (!item || !wb.plan.daily[toDay] || !Object.hasOwn(workshopPeriods,period)) return;
   if (fromDay === toDay && beforeIndex === fromIndex) return;
   const changePeriod = workshopPeriod(item) !== period;
   mutateWorkshop(wb => {
     const source = wb.plan.daily[fromDay].items;
     const target = wb.plan.daily[toDay].items;
     source.splice(fromIndex, 1);
-    if (changePeriod) item.time = {morning: '上午', afternoon: '下午', other: '待安排'}[period];
+    if (changePeriod) item.time = workshopPeriods[period];
     let insertAt;
     if (beforeIndex != null && Number.isInteger(beforeIndex)) {
       insertAt = beforeIndex - (fromDay === toDay && fromIndex < beforeIndex ? 1 : 0);
     } else {
       const last = target.reduce((found, entry, i) => workshopPeriod(entry) === period ? i : found, -1);
-      insertAt = last >= 0 ? last + 1 : period === 'morning' ? 0 : target.length;
+      insertAt = last >= 0 ? last + 1 : ['morning','all_day'].includes(period) ? 0 : target.length;
     }
     insertAt = Math.max(0, Math.min(insertAt, target.length));
     target.splice(insertAt, 0, item);
-    wb.dayIndex = toDay; wb.itemIndex = null;
+    wb.dayIndex = toDay; wb.itemIndex = fromDay===toDay && wb.itemIndex===fromIndex ? insertAt : null;
   }, [fromDay, toDay]);
-  flash(changePeriod ? '已移动，时间改为' + item.time + '；可点卡片填写具体时间' : '安排已移动，可撤销');
+  flash(changePeriod ? '已移至' + item.time : '已移动');
 }
 let workshopDrag = null;
 function startWorkshopDrag(event, dayIndex, itemIndex) {
@@ -282,14 +288,37 @@ document.addEventListener('pointercancel', () => {
   if (state.workbench) state.workbench.suppressClick = false;
 });
 function workshopBoardHtml(plan, selectedDay) {
-  const periods = [['morning', '上午'], ['afternoon', '下午']];
   return `<div class="workshop-board">${plan.daily.map((day, di) => {
-    const slots = day.items.some(item => workshopPeriod(item) === 'other') ? [...periods, ['other', '全天 / 晚间 / 待安排']] : periods;
-    return `<section class="workshop-day ${di === selectedDay ? 'selected' : ''}" aria-label="第 ${di + 1} 天"><div class="workshop-column-head"><button class="workshop-text-btn" onclick="selectWorkbenchDay(${di})">第 ${di + 1} 天</button><small>${day.items.length} 个安排</small><button class="workshop-text-btn" aria-label="第 ${di + 1} 天添加安排" onclick="selectWorkbenchDay(${di});addCustomWorkbenchItem()">＋</button></div>${slots.map(([period, label]) => `<div class="workshop-drop" data-day="${di}" data-period="${period}" aria-label="第 ${di + 1} 天${label}"><div class="workshop-slot-title">${label}</div>${day.items.map((item, i) => workshopPeriod(item) === period ? `<button type="button" class="workshop-card ${di === selectedDay && i === state.workbench.itemIndex ? 'selected' : ''}" data-item="${i}" onpointerdown="startWorkshopDrag(event,${di},${i})" onclick="selectWorkshopCard(${di},${i})" aria-label="编辑 ${esc(item.spot || '未命名安排')}"><span class="workshop-grip" aria-hidden="true">⠿</span><span><b>${esc(item.spot || '未命名安排')}</b><small>${esc(item.time || '待安排')}${item.city_name ? ' · ' + esc(item.city_name) : ''}</small></span></button>` : '').join('')}<div class="workshop-drop-hint">拖到这里</div></div>`).join('')}</section>`;
+    const filled = new Set(day.items.map(workshopPeriod));
+    const slots = Object.entries(workshopPeriods).filter(([key]) => filled.has(key) ||
+      (!filled.has('all_day') && ['morning','afternoon'].includes(key) && !(day.transfer?.ready > (key==='morning'?540:840))));
+    const issues = workshopDayIssues(day).issues;
+    const cards = (period,label) => day.items.map((item,i) => {
+      if (workshopPeriod(item)!==period) return '';
+      const time = item.time && item.time!==label && !(period==='evening' && item.time==='晚上') ? item.time : '';
+      const info = [time, item.city_name!==day.city_name && item.city_name].filter(Boolean).join(' · ');
+      return `<button type="button" class="workshop-card ${di===selectedDay && i===state.workbench.itemIndex?'selected':''}"
+        data-item="${i}" onpointerdown="startWorkshopDrag(event,${di},${i})" onclick="selectWorkshopCard(${di},${i})"
+        aria-label="编辑 ${esc(item.spot || '未命名安排')}"><span class="workshop-grip" aria-hidden="true">⠿</span>
+        <span><b>${esc(item.spot || '未命名安排')}</b>${info?`<small>${esc(info)}</small>`:''}</span></button>`;
+    }).join('');
+    return `<section class="workshop-day ${di===selectedDay?'selected':''}" aria-label="第 ${di+1} 天">
+      <div class="workshop-column-head">
+        <button class="workshop-text-btn" onclick="selectWorkbenchDay(${di})">第 ${di+1} 天</button>
+        <small>${issues.length?'需核对':esc(day.city_name || '')}</small>
+        <button class="workshop-text-btn" aria-label="第 ${di+1} 天添加安排" onclick="selectWorkbenchDay(${di});addCustomWorkbenchItem()">＋</button>
+      </div>
+      ${window.TravelRail?.dayHtml?.(plan,di+1) || ''}
+      ${day.transfer && !day.transfer.journeyId?`<div class="day-connection" title="${esc(day.transfer.detail)}">${esc(day.transfer.summary)}</div>`:''}
+      ${slots.map(([key,label])=>`<div class="workshop-drop" data-day="${di}" data-period="${key}" aria-label="第 ${di+1} 天${label}">
+        <div class="workshop-slot-title">${label}</div>${cards(key,label)}</div>`).join('')}
+    </section>`;
   }).join('')}</div>`;
 }
 function workshopDayIssues(day) {
   const issues = [], names = new Set(), ranges = [];
+  const daytime = day.items.map(workshopPeriod).filter(k=>['morning','afternoon','all_day'].includes(k));
+  if(daytime.includes('all_day') && daytime.length>1) issues.push('全天安排与其他项目重叠');
   let unspecified = 0;
   day.items.forEach((item, i) => {
     const name = String(item.spot || '').trim();
@@ -297,6 +326,8 @@ function workshopDayIssues(day) {
     if (name && names.has(name)) issues.push(name + ' 在当天重复出现');
     names.add(name);
     const range = workshopTimeRange(item.time);
+    const start = range?.[0] ?? {morning:540,afternoon:840,all_day:480,evening:1140}[workshopPeriod(item)];
+    if (day.transfer && start < day.transfer.ready) issues.push(name+' 与转场冲突');
     if (!range) { unspecified++; return; }
     if (range[1] <= range[0]) { issues.push(name + ' 的结束时间不晚于开始时间，请核对跨夜或时间填写'); return; }
     if (ranges.some(prev => range[0] < prev.end && range[1] > prev.start)) issues.push(name + ' 与当天其他安排时间重叠');
@@ -316,21 +347,25 @@ function renderPlanWorkbench() {
   if (!day) return;
   const item = day.items[wb.itemIndex];
   const check = workshopDayIssues(day);
+  const total = plan.daily.reduce((n,d)=>n+d.items.length,0) + (plan.rail_journeys?.length || 0);
   const allIssues = plan.daily.reduce((n, d) => n + workshopDayIssues(d).issues.length, 0);
   const options = '<option value="">选择清单地点</option>' + state.cart.map(entry =>
     `<option value="${Number(entry.spot_id)}">${esc(entry.city_name)} · ${esc(workshopCartName(entry))}</option>`).join('');
   $('#tab-plans').innerHTML = `<div class="workshop">
-    <div class="workshop-header"><button class="workshop-back" onclick="closePlanWorkbench()" aria-label="返回方案">←</button><div><div class="eyebrow">行程工作坊</div><h3>${esc(plan.name || '我的行程')}</h3><small id="workshop-save-status" role="status">${wb.storageError ? '本机存储失败，请勿关闭页面' : '草稿已自动保存在本机'}</small></div><button class="btn sm accent" onclick="setFinalPlan()">确认行程</button></div>
-    <div class="workshop-overview"><span>${plan.daily.length} 天 · ${plan.daily.reduce((n, d) => n + d.items.length, 0)} 个安排${allIssues ? ' · ' + allIssues + ' 项待核对' : ''}</span><button class="btn sm" onclick="undoWorkbenchChange()" ${wb.undo.length ? '' : 'disabled'}>撤销</button></div>
-    <p class="workshop-subtle workshop-board-help">拖动卡片，调整日期或上午 / 下午；点击卡片编辑。改时段时，原具体时间会改为新时段。</p>
+    <div class="workshop-header"><button class="workshop-back" onclick="closePlanWorkbench()" aria-label="返回方案">←</button><div><div class="eyebrow">行程工作坊</div><h3>${esc(plan.name || '我的行程')}</h3><small id="workshop-save-status" role="status">${wb.storageError ? '本机存储失败，请勿关闭页面' : '已保存到本机'}</small></div><button class="btn sm accent" onclick="setFinalPlan()">确认行程</button></div>
+    <div class="studio"><div class="studio-board">
+    <div class="workshop-overview"><span>${plan.daily.length} 天 · ${total} 个安排${allIssues ? ' · ' + allIssues + ' 项待核对' : ''}</span><button class="btn sm" onclick="undoWorkbenchChange()" ${wb.undo.length ? '' : 'disabled'}>撤销</button></div>
     ${workshopBoardHtml(plan, di)}
     ${window.TravelRail?.section(plan, 'workbench') || ''}
-    <div class="workshop-day-head"><h4>第 ${di + 1} 天 · ${item ? '编辑安排' : '添加与设置'}</h4><button class="workshop-text-btn" onclick="addCustomWorkbenchItem()">＋ 自由安排</button></div>
-    ${item ? `<label class="workshop-period-control">时段<select aria-label="安排时段" onchange="moveWorkshopCard(${di},${wb.itemIndex},${di},this.value)">${[['morning','上午'],['afternoon','下午'],['other','全天 / 晚间 / 待安排']].map(([value,label]) => `<option value="${value}" ${workshopPeriod(item) === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>` : ''}
-    ${item ? `<section class="workshop-inspector" aria-label="编辑当前安排"><div class="workshop-editor-title">编辑安排<button class="workshop-text-btn" onclick="selectWorkbenchItem(null)">完成</button></div><label>地点<input aria-label="安排地点" value="${esc(item.spot || '')}" oninput="updateWorkbenchItem(${di},${wb.itemIndex},'spot',this.value,false)"></label><label>时间<input aria-label="安排时间" placeholder="如 09:00-11:00，或上午" value="${esc(item.time || '')}" oninput="updateWorkbenchItem(${di},${wb.itemIndex},'time',this.value,false)"></label><label>备注<input aria-label="安排备注" value="${esc(item.why || '')}" placeholder="预约、同行人偏好等" oninput="updateWorkbenchItem(${di},${wb.itemIndex},'why',this.value,false)"></label><div class="workshop-editor-tools"><button class="btn sm" onclick="moveWorkbenchItem(${di},${wb.itemIndex},-1)" ${wb.itemIndex === 0 ? 'disabled' : ''}>上移</button><button class="btn sm" onclick="moveWorkbenchItem(${di},${wb.itemIndex},1)" ${wb.itemIndex === day.items.length - 1 ? 'disabled' : ''}>下移</button><label>移至<select aria-label="移至其他日期" onchange="transferWorkbenchItem(${di},${wb.itemIndex},this.value)">${plan.daily.map((d, i) => `<option value="${i}" ${i === di ? 'selected' : ''}>第 ${i + 1} 天</option>`).join('')}</select></label><button class="workshop-text-btn danger" onclick="removeWorkbenchItem(${di},${wb.itemIndex})">移除</button></div>${state.cart.length ? `<details><summary>用清单中的地点替换</summary><select aria-label="替换安排地点" onchange="replaceWorkbenchItem(${di},${wb.itemIndex},this.value)">${options}</select></details>` : ''}</section>` : '<p class="workshop-subtle">点击一项安排，即可调整时间、顺序或日期。</p>'}
-    ${state.cart.length ? `<div class="workshop-add"><select id="workbench-cart-item" aria-label="从清单选择地点">${options}</select><button class="btn sm" onclick="addWorkbenchCartItem(${di})">加入当天</button></div>` : ''}
-    <details class="workshop-checks" ${check.issues.length ? 'open' : ''}><summary>${check.issues.length ? check.issues.length + ' 项安排待核对' : '安排检查'}${check.unspecified ? ' · ' + check.unspecified + ' 项未填写具体时间' : ''}</summary>${check.issues.map(issue => `<p>${esc(issue)}</p>`).join('')}<small>本地规则检查，不重新调用 AI。只检查明确时间段；开放时间、交通耗时和预约需另行确认。</small></details>
-    <details class="workshop-settings"><summary>更多设置与当天备注</summary><label>行程名称<input aria-label="行程名称" value="${esc(plan.name || '')}" oninput="updateWorkbenchMeta('name',this.value)"></label><label>行程说明<input value="${esc(plan.summary || '')}" onchange="updateWorkbenchMeta('summary',this.value)"></label><label>当天备注<textarea aria-label="当天备注" oninput="updateWorkbenchDayNote(${di},this.value)">${esc(day.note || '')}</textarea></label><div class="workshop-editor-tools"><button class="btn sm" onclick="addWorkbenchDay()">增加一天</button><button class="btn sm" onclick="removeWorkbenchDay()" ${plan.daily.length <= 1 ? 'disabled' : ''}>移除当天</button><button class="btn sm" onclick="savePlanWorkbench()">另存本机版本</button></div>${plan.workshop_changed ? '<p class="workshop-subtle">安排已修改，旧路线和受影响日期的住宿、餐饮、交通推算已撤下。备注保留作参考，请重新核对。</p>' : ''}</details>
+    </div><aside class="studio-edit">
+    <div class="workshop-day-head"><h4>第 ${di + 1} 天 · ${item ? '编辑' : '添加'}</h4>${item ? '<button class="workshop-text-btn" onclick="selectWorkbenchItem(null)">完成</button>' : '<button class="workshop-text-btn" onclick="addCustomWorkbenchItem()">＋ 自由安排</button>'}</div>
+    ${item ? `<label class="workshop-period-control">时段<select aria-label="安排时段" onchange="moveWorkshopCard(${di},${wb.itemIndex},${di},this.value)">${Object.entries(workshopPeriods).map(([value,label]) => `<option value="${value}" ${workshopPeriod(item) === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>` : ''}
+    ${item ? `<section class="workshop-inspector" aria-label="编辑当前安排"><label>地点<input aria-label="安排地点" value="${esc(item.spot || '')}" oninput="updateWorkbenchItem(${di},${wb.itemIndex},'spot',this.value,false)"></label><label>时间<input aria-label="安排时间" placeholder="09:00-11:00" value="${esc(item.time || '')}" oninput="updateWorkbenchItem(${di},${wb.itemIndex},'time',this.value,false)"></label><label>备注<input aria-label="安排备注" value="${esc(item.why || '')}" placeholder="选填" oninput="updateWorkbenchItem(${di},${wb.itemIndex},'why',this.value,false)"></label><div class="workshop-editor-tools"><button class="btn sm" onclick="moveWorkbenchItem(${di},${wb.itemIndex},-1)" ${wb.itemIndex === 0 ? 'disabled' : ''}>上移</button><button class="btn sm" onclick="moveWorkbenchItem(${di},${wb.itemIndex},1)" ${wb.itemIndex === day.items.length - 1 ? 'disabled' : ''}>下移</button><label>移至<select aria-label="移至其他日期" onchange="transferWorkbenchItem(${di},${wb.itemIndex},this.value)">${plan.daily.map((d, i) => `<option value="${i}" ${i === di ? 'selected' : ''}>第 ${i + 1} 天</option>`).join('')}</select></label><button class="workshop-text-btn danger" onclick="removeWorkbenchItem(${di},${wb.itemIndex})">移除</button></div>${state.cart.length ? `<details><summary>替换地点</summary><select aria-label="替换安排地点" onchange="replaceWorkbenchItem(${di},${wb.itemIndex},this.value)">${options}</select></details>` : ''}</section>` : ''}
+    ${!item && state.cart.length ? `<div class="workshop-add"><select id="workbench-cart-item" aria-label="从清单选择地点">${options}</select><button class="btn sm" onclick="addWorkbenchCartItem(${di})">加入当天</button></div>` : ''}
+    ${day.transfer?`<div class="day-connection">${esc(day.transfer.summary)}<br>${esc(day.transfer.detail)}</div>`:''}
+    ${check.issues.length ? `<details class="workshop-checks" open><summary>核对 · ${check.issues.length}</summary>${check.issues.map(issue=>`<p>${esc(issue)}</p>`).join('')}</details>`:''}
+    <details class="workshop-settings"><summary>备注与设置</summary><label>行程名称<input aria-label="行程名称" value="${esc(plan.name || '')}" oninput="updateWorkbenchMeta('name',this.value)"></label><label>行程说明<input value="${esc(plan.summary || '')}" onchange="updateWorkbenchMeta('summary',this.value)"></label><label>当天备注<textarea aria-label="当天备注" oninput="updateWorkbenchDayNote(${di},this.value)">${esc(day.note || '')}</textarea></label><div class="workshop-editor-tools"><button class="btn sm" onclick="addWorkbenchDay()">增加一天</button><button class="btn sm" onclick="removeWorkbenchDay()" ${plan.daily.length <= 1 ? 'disabled' : ''}>移除当天</button><button class="btn sm" onclick="savePlanWorkbench()">另存本机版本</button></div>${plan.workshop_changed ? '<p class="workshop-subtle">路线已变更，交通请复核。</p>' : ''}</details>
+    </aside></div>
   </div>`;
 }
 
@@ -365,18 +400,18 @@ function tripPrintHtml(plan) {
   const slots = [['all_day','ALL DAY / 全天'],['morning','AM / 上午'],['afternoon','PM / 下午'],['evening','NIGHT / 晚间'],['flexible','FLEX / 时间待定']];
   for (let start = 0; start < plan.daily.length; start += 3) {
     const days = plan.daily.slice(start, start + 3);
-    const cards = days.map(day => {
+    const cards = days.map((day,i) => {
       const items = day.items || [];
       const sections = slots.map(([period,label]) => {
         const entries = items.filter(item => periodOf(item) === period);
         if (!entries.length && (!['morning','afternoon'].includes(period) || items.some(item => periodOf(item) === 'all_day'))) return '';
         return `<h3 class="trip-period">${label}</h3>${entries.map(item => `<div class="trip-calendar-card"><small>${esc(item.time || '时间待定')}</small><b>${esc(item.spot || '未命名安排')}</b>${item.why ? `<p>${esc(item.why)}</p>` : ''}${item.time_reason && !plan.workshop_changed ? `<small>${esc(item.time_reason)}</small>` : ''}</div>`).join('') || '<small>留白时间 · 自由安排</small>'}`;
       }).join('');
-      const notes = [day.note ? `<p>${esc(day.note)}</p>` : '',
+      const notes = [day.transfer && !day.transfer.estimated ? `<p>${esc(day.transfer.summary)} · ${esc(day.transfer.detail)}</p>` : '',day.note ? `<p>${esc(day.note)}</p>` : '',
         !plan.workshop_changed && day.stay ? `<p>住 / ${esc(day.stay.area_label || day.stay.town || '')} ${esc(day.stay.price || '')}</p>` : '',
         !plan.workshop_changed && day.next_transport ? `<p>次日行 / ${esc(day.next_transport.to || '')} ${esc(day.next_transport.rail || day.next_transport.recommend || '')}</p>` : '',
         !plan.workshop_changed && day.foods?.dishes?.length ? `<p>食 / ${day.foods.dishes.map(dish => esc(dish.name)).join('、')}</p>` : ''].join('');
-      return `<td>${sections}${notes ? `<div class="trip-memo"><h3 class="trip-period">MEMO / 当天备忘</h3>${notes}</div>` : ''}</td>`;
+      return `<td>${window.TravelRail?.dayHtml?.(plan,start+i+1) || ''}${sections}${notes ? `<div class="trip-memo"><h3 class="trip-period">MEMO / 当天备忘</h3>${notes}</div>` : ''}</td>`;
     });
     groups.push(`<table class="trip-calendar"><thead><tr>${days.map((day,i) => `<th><span class="trip-day-number">${String(start+i+1).padStart(2,'0')}</span> / 第 ${start+i+1} 天<small>${(day.items || []).length} 个安排</small></th>`).join('')}</tr></thead><tbody><tr>${cards.join('')}</tr></tbody></table>`);
   }

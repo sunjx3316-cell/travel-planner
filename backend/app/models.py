@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """API 响应模型。"""
+from datetime import date as CalendarDate
 from typing import Any, List, Optional
 
 from pydantic import BaseModel, Field
@@ -96,8 +97,20 @@ class RoadtripRequest(BaseModel):
     spot_ids: List[int] = Field(min_length=2)
     days: int = Field(5, ge=1, le=30)
     style: str = "轻松"
+    first_spot_id: int | None = None
     close_loop: bool = True   # 环线闭环:终点返回起点
     start_city: str = ""      # 出发地城市(从哪出发,空则从首个景点出发)
+
+
+class RailTransfer(BaseModel):
+    from_city: str = Field(min_length=1, max_length=60)
+    to_city: str = Field(min_length=1, max_length=60)
+    origin: str = Field(min_length=1, max_length=60)
+    destination: str = Field(min_length=1, max_length=60)
+    trains: str = Field(min_length=1, max_length=100)
+    date: CalendarDate
+    departure: int = Field(ge=0, lt=1440)
+    arrival: int = Field(gt=0, le=4320)
 
 
 class CityTourRequest(BaseModel):
@@ -107,6 +120,9 @@ class CityTourRequest(BaseModel):
     style: str = "轻松"
     close_loop: bool = False   # 城市模式默认不回程闭环(自驾模式才需要)
     start_city: str = ""
+    city_order: Optional[List[str]] = None
+    start_date: Optional[CalendarDate] = None
+    rail_transfers: List[RailTransfer] = Field(default_factory=list, max_length=12)
     city_days: Optional[dict[str, int]] = None   # {城市: 天数}
 
 

@@ -3,7 +3,7 @@
   const KEY = 'travel-planner-rail-journeys-v1';
   const LIMIT = 12;
   let dialog, frame, session, candidate, trigger, committing = false, commitTimer;
-  let targetWorkbench = null;
+  let targetWorkbench = null, segmentSelection = null;
   const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const text = (value, max = 60) => typeof value === 'string' && value.length > 0 && value.length <= max;
   const minute = value => Number.isInteger(value) && value >= 0 && value <= 10080;
@@ -18,7 +18,7 @@
     });
     if (legs.some((l, i) => i > 0 && l.departure < legs[i-1].arrival) || value.duration !== legs.at(-1).arrival - legs[0].departure || value.duration > 2880 || value.transfers !== legs.length - 1) throw Error('换乘时间不完整');
     if (value.cost !== null && (!Number.isFinite(value.cost) || value.cost <= 0 || value.cost > 100000)) throw Error('票价格式无效');
-    return {id:value.id, savedAt:value.savedAt, date:value.date, from:value.from, to:value.to, legs,
+    return {fromCity:text(value.fromCity)?value.fromCity:'',toCity:text(value.toCity)?value.toCity:'', id:value.id, savedAt:value.savedAt, date:value.date, from:value.from, to:value.to, legs,
       duration:value.duration, transfers:value.transfers, cost:value.cost,
       snapshot:text(value.snapshot, 20) ? value.snapshot : '', risk:text(value.risk, 40) ? value.risk : '待核实'};
   }
@@ -52,13 +52,36 @@
       flash(wb.storageError ? '已加入草稿，但本机保存失败，请勿关闭' : '铁路已加入当前方案，确认行程后生效');
     } catch (error) { flash(error.message); }
   }
+  function dayHtml(plan, day) {
+    let rows;
+    try { rows = planRows(plan); } catch { return ''; }
+    if (!rows.length) return '';
+    // Undated trips use the earliest attached journey as day one.
+    const first = Date.parse(plan.start_date || rows.map(j=>j.date).sort()[0]);
+    const events = [];
+    for (const j of rows) {
+      const base = (Date.parse(j.date)-first)/86400000 + 1;
+      for (const l of j.legs) {
+        const depart = base + Math.floor(l.departure/1440);
+        const arrive = base + Math.floor(l.arrival/1440);
+        const time = n => clock(n%1440);
+        if (day===depart) {
+          const next = arrive>depart ? ' +'+(arrive-depart)+'天' : '';
+          events.push([l.departure%1440, `<div class="day-connection"><b>${escape(l.train)} · ${time(l.departure)}–${time(l.arrival)}${next}</b><br>${escape(l.from)} → ${escape(l.to)}</div>`]);
+        } else if (day===arrive) {
+          events.push([l.arrival%1440, `<div class="day-connection">${escape(l.train)} · ${time(l.arrival)} 抵达${escape(l.to)}</div>`]);
+        }
+      }
+    }
+    return events.sort((a,b)=>a[0]-b[0]).map(e=>e[1]).join('');
+  }
   function section(plan = null, scope = 'library') {
     let rows;
     try { rows = plan ? planRows(plan) : read(); } catch { return '<section class="trip-rail"><strong>铁路交通</strong><p>本机交通记录无法读取，原记录未被覆盖。</p></section>'; }
     let saved = [];
     if (scope === 'workbench') { try { saved = read(); } catch {} }
     const action = scope === 'workbench' ? "TravelRail.open({scope:'workbench'})" : scope === 'final' ? 'TravelRail.editFinal()' : 'TravelRail.open()';
-    return `<section class="trip-rail"><div class="trip-rail-heading"><strong>铁路交通${rows.length ? ' · ' + rows.length + ' 程' : ''}</strong><button class="btn sm" onclick="${action}">${rows.length ? '添加一程' : '规划铁路交通'} →</button></div>${rows.length ? rows.map(j => `<details class="trip-rail-journey"><summary><span><b>${escape(j.from)} → ${escape(j.to)}</b><small>${escape(j.date)} · ${duration(j.duration)} · ${j.transfers ? j.transfers + ' 次换乘' : '直达'}</small></span><span class="trip-rail-price">${j.cost === null ? '待核价' : '参考 ¥' + j.cost}</span></summary><ol>${j.legs.map(l => `<li><b>${escape(l.train)}</b><span>${escape(l.from)} ${clock(l.departure)}<br>${escape(l.to)} ${clock(l.arrival)}</span></li>`).join('')}</ol><p class="trip-rail-disclaimer">${escape(j.risk)} · 时刻表 ${escape(j.snapshot)}<br>保存于 ${escape(new Date(j.savedAt).toLocaleString())}。仅供参考，余票、运行与换乘需向 12306 核实。</p>${scope !== 'final' ? `<button class="workshop-text-btn" data-remove-rail="${escape(j.id)}" data-rail-scope="${scope}">移除这程</button>` : ''}</details>`).join('') : '<p class="trip-rail-empty">比较车次和换乘，选好后保存在这里。</p>'}${saved.length ? `<details class="trip-rail-saved"><summary>从已存交通清单添加</summary>${saved.map((j,i) => `<button class="btn sm" onclick="TravelRail.useSaved(${i})">${escape(j.date)} ${escape(j.from)} → ${escape(j.to)}</button>`).join('')}</details>` : ''}<p class="trip-rail-local">${plan ? '随本方案保存和导出；铁路日期独立于第几天，请自行留足交通与游玩时间。' : '独立交通清单；可在行程工作坊中选择加入某套方案。'}</p></section>`;
+    return `<section class="trip-rail"><div class="trip-rail-heading"><strong>铁路交通${rows.length ? ' · ' + rows.length + ' 程' : ''}</strong><button class="btn sm" onclick="${action}">${rows.length ? '添加一程' : '规划铁路交通'} →</button></div>${rows.length ? rows.map(j => `<details class="trip-rail-journey"><summary><span><b>${escape(j.from)} → ${escape(j.to)}</b><small>${escape(j.date)} · ${clock(j.legs[0].departure)}–${clock(j.legs.at(-1).arrival)} · ${duration(j.duration)} · ${j.transfers ? j.transfers + ' 次换乘' : '直达'}</small></span><span class="trip-rail-price">${j.cost === null ? '待核价' : '参考 ¥' + j.cost}</span></summary><ol>${j.legs.map(l => `<li><b>${escape(l.train)}</b><span>${escape(l.from)} ${clock(l.departure)}<br>${escape(l.to)} ${clock(l.arrival)}</span></li>`).join('')}</ol><p class="trip-rail-disclaimer">${escape(j.risk)} · 时刻表 ${escape(j.snapshot)}<br>保存于 ${escape(new Date(j.savedAt).toLocaleString())}。仅供参考，余票、运行与换乘需向 12306 核实。</p>${scope !== 'final' ? `<button class="workshop-text-btn" data-remove-rail="${escape(j.id)}" data-rail-scope="${scope}">移除这程</button>` : ''}</details>`).join('') : ''}${saved.length ? `<details class="trip-rail-saved"><summary>从已存交通清单添加</summary>${saved.map((j,i) => `<button class="btn sm" onclick="TravelRail.useSaved(${i})">${escape(j.date)} ${escape(j.from)} → ${escape(j.to)}</button>`).join('')}</details>` : ''}<p class="trip-rail-local" ${plan && !rows.length?'hidden':''}>${plan ? '随行程保存和导出。' : '可在工作坊中选用。'}</p></section>`;
   }
   function printSection(plan) {
     return planRows(plan).map(j => `<section class="trip-print-rail"><h2>铁路 / ${escape(j.from)} → ${escape(j.to)}</h2><p>${escape(j.date)} · ${duration(j.duration)} · ${escape(j.risk)} · ${j.cost === null ? '票价待核实' : '参考 ¥' + j.cost}</p>${j.legs.map(l => `<p><b>${escape(l.train)}</b>　${escape(l.from)} ${clock(l.departure)} → ${escape(l.to)} ${clock(l.arrival)}</p>`).join('')}<small>时刻表 ${escape(j.snapshot)}，价格和运行情况请向 12306 核实。</small></section>`).join('');
@@ -68,25 +91,29 @@
     clearTimeout(commitTimer);
     // Removing the browsing context also releases its workers, animation loops
     // and requests. Do not keep an invisible rail map alive behind the main map.
-    frame?.remove(); frame = null; candidate = null; session = null; committing = false; targetWorkbench = null;
+    frame?.remove(); frame = null; candidate = null; session = null; committing = false; targetWorkbench = null; segmentSelection = null;
     dialog.close(); dialog.remove(); dialog = null;
     trigger?.focus?.();
   }
   function open(options = {}) {
     if (dialog) return;
+    segmentSelection=options.segment?options:null;
     targetWorkbench = options.scope === 'workbench' ? state.workbench : null;
     if (options.scope === 'workbench' && !targetWorkbench) return flash('请先打开一套行程方案');
     trigger = document.activeElement;
     session = crypto.randomUUID();
     let saved;
     try { saved = targetWorkbench?.plan || finalPlan(); } catch { saved = null; }
-    const start = document.querySelector('#plan-start')?.value.trim() || saved?.route?.[0]?.from?.replace(/^出发地[:：]/, '') || '';
-    const end = saved?.daily?.[0]?.items?.[0]?.city_name || state.cityRec?.order?.[0] || state.cart?.[0]?.city_name || '';
+    const {start,end} = segmentSelection ? {start: options.segment.from, end:options.segment.to} : typeof railContext === 'function' ? railContext(targetWorkbench?.plan,saved) : {
+      start: document.querySelector('#plan-start')?.value.trim() || saved?.route?.[0]?.from?.replace(/^出发地[:：]/, '') || '',
+      end: saved?.daily?.[0]?.items?.[0]?.city_name || state.cityRec?.order?.[0] || state.cart?.[0]?.city_name || '',
+    };
     const url = new URL('/rail/', location.origin);
     url.search = new URLSearchParams({embedded:'1', session, from:start, to:end === start ? '' : end});
+    if(options.segment?.date) url.searchParams.set('date',options.segment.date);
     dialog = document.createElement('dialog'); dialog.className = 'rail-workbench';
     dialog.setAttribute('aria-label', '铁路交通工作台');
-    dialog.innerHTML = `<div class="rail-workbench-bar"><button class="btn sm" data-rail-close>← 返回旅行</button><strong>铁路交通</strong><span data-rail-status role="status">正在加载…</span><button class="btn sm primary" data-rail-apply disabled>${targetWorkbench ? '加入当前方案' : '加入交通清单'}</button></div><iframe title="铁路推荐、编辑与对比"></iframe>`;
+    dialog.innerHTML = `<div class="rail-workbench-bar"><button class="btn sm" data-rail-close>← 返回旅行</button><strong>铁路交通</strong><span data-rail-status role="status">正在加载…</span><button class="btn sm primary" data-rail-apply disabled>${segmentSelection ? '选用此程' : targetWorkbench ? '加入当前方案' : '加入交通清单'}</button></div><iframe title="铁路推荐、编辑与对比"></iframe>`;
     document.body.appendChild(dialog);
     frame = dialog.querySelector('iframe');
     dialog.querySelector('[data-rail-close]').onclick = close;
@@ -101,6 +128,16 @@
     dialog.showModal(); frame.src = url.href;
   }
   function acceptConfirmed(journey) {
+    if(segmentSelection){
+      const leg=segmentSelection.segment;
+      // Historical comparison records predate city membership in the bridge.
+      if (!journey.fromCity && journey.from===leg.from) journey.fromCity=leg.from;
+      if (!journey.toCity && journey.to===leg.to) journey.toCity=leg.to;
+      segmentSelection.onSelect(journey);
+      close();
+      flash('已选车次');
+      return;
+    }
     if (targetWorkbench) {
       if (state.workbench !== targetWorkbench) throw Error('编辑草稿已变化，请重新打开铁路规划');
       const rows=attach(targetWorkbench.plan,journey), wb=targetWorkbench;
@@ -133,6 +170,7 @@
       clearTimeout(commitTimer); committing = false;
       if (candidate) {
         try {
+          if (segmentSelection) return acceptConfirmed(candidate);
           if (targetWorkbench) {
             if (state.workbench !== targetWorkbench) throw Error('编辑草稿已变化，请重新打开铁路规划');
             const rows = attach(targetWorkbench.plan, candidate), wb = targetWorkbench;
@@ -161,7 +199,15 @@
       if (button.dataset.railScope === 'workbench') {
         if (!state.workbench) return;
         const rows = planRows(state.workbench.plan).filter(j => j.id !== button.dataset.removeRail);
-        mutateWorkshop(draft => { draft.plan.rail_journeys = rows; });
+        mutateWorkshop(draft => {
+          draft.plan.rail_journeys = rows;
+          for (const day of draft.plan.daily) {
+            if(day.transfer?.journeyId!==button.dataset.removeRail) continue;
+            delete day.transfer;
+            const prev=draft.plan.daily[day.day-2];
+            if (prev) delete prev.next_transport;
+          }
+        });
         return;
       }
       const rows = read().filter(j => j.id !== button.dataset.removeRail);
@@ -174,5 +220,5 @@
     switchTab('trip');
     document.querySelector('#tab-trip').innerHTML = `<div class="trip-rail-heading"><h3>独立交通清单</h3><button class="btn sm" onclick="renderTrip()">返回最终行程</button></div>${section()}`;
   }
-  window.TravelRail = {open, close, section, read, validate, signature, planRows, attach, editFinal, useSaved, printSection, renderLibrary, acceptConfirmed};
+  window.TravelRail = {open, close, section, dayHtml, read, validate, signature, planRows, attach, editFinal, useSaved, printSection, renderLibrary, acceptConfirmed};
 })();

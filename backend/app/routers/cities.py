@@ -1,11 +1,38 @@
 # -*- coding: utf-8 -*-
 """城市与景区查询。"""
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request, Response
 
 from ..db import get_conn
 from ..models import CityOut, LoopOut, SpotMapOut, SpotOut
 
 router = APIRouter(prefix="/api", tags=["cities"])
+
+
+@router.get("/discovery")
+def discovery(request: Request, response: Response):
+    """Lightweight local search index. Never send a private storage path."""
+    from .local_reference_images import local_owner
+
+    response.headers["Cache-Control"] = "private, no-store"
+    owner = local_owner(request)
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            """SELECT s.id, s.city_id, s.name, s.poi_rating,
+                      CASE WHEN m.rights_status='pending' THEN '/api/local-reference-images/' || m.id
+                           WHEN m.storage_path LIKE 'images/%' OR m.storage_path LIKE '/bundled-images/%'
+                           THEN m.storage_path END AS image
+               FROM spots s LEFT JOIN spot_media m ON m.id=(
+                   SELECT id FROM spot_media WHERE spot_id=s.id AND (
+                     rights_status='verified' OR
+                     (? AND rights_status='pending' AND provider IN ('web_photo','xhs_screenshot')))
+                   ORDER BY rights_status='verified' DESC, created_at DESC, id DESC LIMIT 1)
+               ORDER BY s.poi_rating DESC, s.id""",
+            (owner,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
 
 
 @router.get("/cities", response_model=list[CityOut])

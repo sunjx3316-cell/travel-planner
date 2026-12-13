@@ -1,5 +1,6 @@
 // The railway module stays isolated; only an explicitly confirmed itinerary
 // crosses into the travel app. There is no direct access to the parent's state.
+import {cityIndex} from './transfers.js';
 import {savePlanRecord, priceRoute} from './saved-plans.js';
 import {finalizeDecision} from './decision-model.js';
 const query = new URLSearchParams(location.search);
@@ -33,7 +34,14 @@ export function savedFinalJourney(entry) {
     transfers:reference.metrics.transfers, cost:reference.metrics.cost,
     risk:reference.metrics.risk.label};
 }
-export function publishSavedFinal(entry) { send('rail:finalized', savedFinalJourney(entry)); }
+export function publishSavedFinal(entry,network) {
+  const journey=savedFinalJourney(entry);
+  const {byStation}=cityIndex(network);
+  const city=code=>byStation.get(network.stops.findIndex(stop=>stop[0]===code))?.name;
+  journey.fromCity=city(journey.legs[0].fromCode);
+  journey.toCity=city(journey.legs.at(-1).toCode);
+  send('rail:finalized',journey);
+}
 export function toTravelJourney(network, route, options, quotes, riskRules) {
   if (!route?.legs?.length || !options) return null;
   try {
@@ -46,7 +54,10 @@ export function toTravelJourney(network, route, options, quotes, riskRules) {
     const time = String(Math.floor(options.earliest / 60)).padStart(2, '0') + ':' + String(options.earliest % 60).padStart(2, '0');
     const p = savePlanRecord(network, {name: from + ' → ' + to, options, route: priced, fields: {from, to, date, time}});
     const final = finalizeDecision(network, {plans: [p], finals: []}, p, priced, riskRules).finals[0];
-    return {id: final.id, savedAt: final.savedAt, snapshot: p.snapshot,
+    const {byStation}=cityIndex(network);
+    const fromCity=byStation.get(route.legs[0].from)?.name || from;
+    const toCity=byStation.get(route.legs.at(-1).to)?.name || to;
+    return {fromCity,toCity,id: final.id, savedAt: final.savedAt, snapshot: p.snapshot,
       date, from, to, legs: final.itinerary.legs, duration: final.reference.metrics.duration,
       transfers: final.reference.metrics.transfers, cost: final.reference.metrics.cost,
       risk: final.reference.metrics.risk.label, fares: final.reference.fares};

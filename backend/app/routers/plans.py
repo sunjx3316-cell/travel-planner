@@ -520,9 +520,64 @@ def _compose_city_days(city_spots: list, cd: int, center: tuple, variant: str = 
     return chunks, overflow, rest_flags
 
 
+def _city_transfers(legs, expanded, trains, start_date):
+    """One reservation per arrival day. All times are minutes from that day's midnight."""
+    selected = {(t.from_city, t.to_city): t for t in trains}
+    if len(selected) != len(trains):
+        raise HTTPException(400, "同一段城际行程只能选一趟铁路方案")
+    first_day = {cn["name"]: i for i, (cn, k, _) in enumerate(expanded) if k == 0}
+    result = {}
+
+    def clock(minutes):
+        return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+    for leg in legs:
+        if leg.get("closing"):
+            continue
+        src, dst = leg["from_city"], leg["to_city"]
+        index = first_day[dst]
+        train = selected.pop((src, dst), None)
+        if train:
+            if not start_date or (train.date - start_date).days != index:
+                raise HTTPException(400, f"{src}到{dst}应在第{index+1}天出发，请重新选车")
+            if not train.departure < train.arrival <= train.departure + 2880:
+                raise HTTPException(400, "铁路出发、到达时间无效")
+            # The timetable does not cover urban access. Reserve 60 minutes before
+            # boarding and 45 minutes to reach the destination after getting off.
+            ready = train.arrival + 45
+            arrival = clock(train.arrival % 1440)
+            if train.arrival >= 1440:
+                arrival += f" (+{train.arrival//1440}天)"
+            summary = (f"{train.trains} · {train.origin} {clock(train.departure)} → "
+                       f"{train.destination} {arrival}")
+            leg["transport"].update(rail=summary, recommend="已选铁路 · 运行待核实")
+            leg["travel_h"] = round((train.arrival - train.departure + 105) / 60, 1)
+            if train.departure < 60:
+                raise HTTPException(400, "凌晨车次需提前一天进站，请改选 01:00 后出发的车次")
+            detail = f"预计 {clock(train.departure-60)} 前往车站，抵达后预留 45 分钟"
+        else:
+            # No timetable was chosen: assume an 08:00 start and separate
+            # last-mile slack. Never present an estimated duration as a train.
+            minutes = round(leg["travel_h"] * 60)
+            ready = 8 * 60 + minutes + 45
+            summary = f"{src} → {dst} · 预计在途 {leg['travel_h']:.1f} 小时"
+            detail = "按 08:00 出发估算，另留 45 分钟接驳，班次待定"
+        for offset in range(ready // 1440 + 1):
+            day = index + offset
+            if day >= len(expanded) or expanded[day][0]["name"] != dst or day in result:
+                raise HTTPException(400, f"{src}到{dst}的跨日行程超出可用天数，请调整车次或天数")
+            available = min(1440, ready - offset * 1440)
+            note = "全天留给交通" if available == 1440 else f"预计 {clock(available)} 后可游览"
+            result[day] = {"summary": summary if not offset else f"接续前日 · {summary}",
+                           "estimated": not train, "ready": available, "detail": f"{detail} · {note}"}
+    if selected:
+        raise HTTPException(400, "铁路区间与游玩顺序不一致，请重新选车")
+    return result
+
+
 def _build_city_plan(name: str, summary: str, order: list, groups: dict, days: int,
                      style: str, close_loop: bool, city_days: dict = None,
-                     variant: str = "A") -> dict:
+                     variant: str = "A", trains=(), start_date=None) -> dict:
     """按城市顺序生成城市之旅方案:每城可多天(景点/博物馆/美食/住宿)。"""
     from ..schedule import (AFTERNOON, EVENING, SLOT_ORDER, SUNSET, is_morning_market, recommend_time)
 
@@ -592,14 +647,7 @@ def _build_city_plan(name: str, summary: str, order: list, groups: dict, days: i
         for k in range(cd):
             expanded.append((cn, k, cd))
     use = expanded[: max(1, min(len(expanded), days))]
-    # 城际交通耗时:决定换城当天从几点开始玩(到达日≥3h 在途→砍上午;出发日≥3h→砍晚上)
-    incoming, outgoing = {}, {}
-    for leg in legs:
-        if leg.get("closing"):
-            continue
-        th = leg.get("travel_h") or leg["hours"]
-        incoming.setdefault(leg["to_city"], th)
-        outgoing[leg["from_city"]] = th
+    transfers = _city_transfers(legs, use, trains, start_date)
     daily = []
     overflow_warn = []   # 各城放不下的项目汇总,用于偏紧提示
     # 每个城市先排好天(大/小/娱乐分级 + 同片区就近聚合),缓存避免重复计算
@@ -615,7 +663,7 @@ def _build_city_plan(name: str, summary: str, order: list, groups: dict, days: i
             # If arrival consumes the morning, move a full-day excursion to a later day
             # and use a flexible half-day visit on arrival instead of dropping it blindly.
             cached_chunks, _, cached_rest = comp_cache[key]
-            if (incoming.get(city_name) or 0) >= 3 and cached_chunks and any(
+            if day_no - 1 in transfers and cached_chunks and any(
                     _classify_spot(s, centers.get(city_name)) == "big" for s in cached_chunks[0]):
                 swap = next((i for i in range(1, len(cached_chunks)) if cached_chunks[i]
                              and not (reserve and i == cd - 1)
@@ -736,32 +784,35 @@ def _build_city_plan(name: str, summary: str, order: list, groups: dict, days: i
         notes = []
         if rest_flags[k] and items:
             notes.append("🧘 休整日:不赶景点,轻松逛吃")
-        in_h = incoming.get(city_name)
-        if k == 0 and in_h and in_h >= 3:
+        transfer = transfers.get(day_no - 1)
+        if transfer:
+            ready = transfer["ready"]
             kept, dropped = [], []
             for it in items:
-                if it.get("time") == "全天" or SLOT_ORDER.get(it.get("time"), 99) < SLOT_ORDER[AFTERNOON] or (in_h >= 6 and it.get("time") == "下午"):
+                slot = it.get("time")
+                if slot and (slot in ("全天", "上午", "清晨") or
+                             ready > {"下午": 840, "傍晚": 1020, "晚上": 1140}.get(slot, 0)):
                     dropped.append(it)
                 else:
                     kept.append(it)
             items = kept
-            afternoon_free = in_h < 6 and not any(it.get("time") == "下午" for it in kept)
+            afternoon_free = ready <= 840 and not any(it.get("time") == "下午" for it in kept)
             for it in dropped:
-                if afternoon_free and it.get("time") != "全天" and not morning_market(it):
+                if afternoon_free and it["time"] in ("清晨", "上午") and not morning_market(it):
                     it["time"] = "下午"
-                    it["time_reason"] = "上午跨城，改为下午参观；请核实预约场次与闭馆时间"
-                    items.append(it)
+                    it["time_reason"] = "抵达后安排，需核实预约场次和闭馆时间"
                     afternoon_free = False
-                    continue
-                items.append({"spot": it["spot"],
-                              "why": f"上午在途({it['time']}场次来不及),建议延长天数或改到次日",
-                              "time": "", "time_reason": ""})
-            notes.append(f"城际在途:从上一站出发约 {in_h:.1f}h，{'白天主要留给交通' if in_h >= 6 else '抵达后从下午开始'}（交通方式与班次需核实）")
+                else:
+                    it.update(why=f"城际在途及接驳，{it['time']}场次来不及，建议改期",
+                              time="", time_reason="")
+                items.append(it)
+            if transfer["estimated"]:
+                notes.append(transfer["summary"] + " · " + transfer["detail"])
         # 返程预留:最后一天下午留给回程(用户例:7天行程,第7天下午回家)
         if day_no == len(use) and return_leg and return_leg.get("travel_h", 0) >= 1.5:
             ret_h = return_leg["travel_h"]
             # 到达日(上午在途)时上午块不可用,下午项只能舍弃不能挪到上午
-            am_block_ok = not (k == 0 and (incoming.get(city_name) or 0) >= 3)
+            am_block_ok = not transfer
             kept, dropped = [], []
             am_count = sum(1 for it in items if it.get("time") == "上午")
             for it in items:
@@ -796,12 +847,11 @@ def _build_city_plan(name: str, summary: str, order: list, groups: dict, days: i
         next_transport = None
         if day_no < len(use) and use[day_no][0]["name"] != city_name:
             nxt_city = use[day_no][0]["name"]
-            order_names = [c["name"] for c in order if c.get("id") != -1]
-            idx = order_names.index(city_name) if city_name in order_names else -1
-            if 0 <= idx < len(legs) and legs[idx]["to_city"] == nxt_city:
-                tr = legs[idx].get("transport", {})
+            leg = next((l for l in legs if l["from_city"] == city_name and l["to_city"] == nxt_city), None)
+            if leg:
+                tr = leg["transport"]
                 next_transport = {
-                    "to": nxt_city, "km": legs[idx]["km"],
+                    "to": nxt_city, "km": leg["km"],
                     "rail": tr.get("rail"), "recommend": tr.get("recommend"),
                 }
         actual_spots = [item_spots[id(it)] for it in items if it.get("time") and id(it) in item_spots]
@@ -809,7 +859,7 @@ def _build_city_plan(name: str, summary: str, order: list, groups: dict, days: i
             "day": day_no, "title": title, "items": items,
             "note": "；".join(notes) if notes else "",
             "stay": _pick_stay(actual_spots), "foods": _load_foods(city_name),
-            "next_transport": next_transport,
+            "next_transport": next_transport, "transfer": transfer, "city_name": city_name,
         })
     days_txt = " · ".join(f"{c} {city_days.get(c, 1)}天" for c in [cn["name"] for cn in cities])
     tips = [f"城际参考里程约 {total_km}km（不含市内交通）,途经 {len(cities)} 城 · 每城天数: {days_txt}"]
@@ -863,7 +913,15 @@ def citytour_plan(req: CityTourRequest):
                            "grade": None, "tags": []})
 
     start = _resolve_start(req.start_city)
-    if start and any(c["name"] == start["city_name"] for c in city_nodes):
+    if req.city_order is not None:
+        if len(req.city_order) != len(groups) or set(req.city_order) != set(groups):
+            raise HTTPException(400, "城市顺序须包含每个目的地且不能重复")
+        if start and start["city_name"] in groups and req.city_order[0] != start["city_name"]:
+            raise HTTPException(400, "请将出发地放在第一站")
+        prefix = [start] if start and start["city_name"] not in groups else []
+        by_name = {c["name"]: c for c in city_nodes}
+        order_a = order_b = order_c = prefix + [by_name[c] for c in req.city_order]
+    elif start and any(c["name"] == start["city_name"] for c in city_nodes):
         # 出发地本身就是目的地城市之一:以该城为起点,不建虚拟节点
         first_city = next(c for c in city_nodes if c["name"] == start["city_name"])
         rest = [c for c in city_nodes if c["name"] != start["city_name"]]
@@ -880,9 +938,9 @@ def citytour_plan(req: CityTourRequest):
         order_c = list(reversed(order_a))
 
     plans = [
-        _build_city_plan("A | 经典串联", "城市就近串联;城内按片区就近成对(同片区同天)", order_a, groups, req.days, req.style, req.close_loop, req.city_days, "A"),
-        _build_city_plan("B | 高分优先", "城市与城内项目都按评分排;溢出优先舍弃低分项", order_b, groups, req.days, req.style, req.close_loop, req.city_days, "B"),
-        _build_city_plan("C | 轻松错峰", "每天只排 1 个景点,上午/下午错峰;行程更松、留白更多", order_c, groups, req.days, req.style, req.close_loop, req.city_days, "C"),
+        _build_city_plan("A | 经典串联", "城市就近串联;城内按片区就近成对(同片区同天)", order_a, groups, req.days, req.style, req.close_loop, req.city_days, "A", req.rail_transfers, req.start_date),
+        _build_city_plan("B | 高分优先", "城内项目按评分排;溢出优先舍弃低分项", order_b, groups, req.days, req.style, req.close_loop, req.city_days, "B", req.rail_transfers, req.start_date),
+        _build_city_plan("C | 轻松错峰", "每天只排 1 个景点,上午/下午错峰;行程更松、留白更多", order_c, groups, req.days, req.style, req.close_loop, req.city_days, "C", req.rail_transfers, req.start_date),
     ]
     # 用真实排期补全摘要(即使无 LLM,3 套方案也各有差异)
     for p in plans:
@@ -968,15 +1026,15 @@ def cityplan_recommend(req: CityPlanRecommendRequest):
     if start and any(c["name"] == start["city_name"] for c in city_nodes):
         first_city = next(c for c in city_nodes if c["name"] == start["city_name"])
         rest = [c for c in city_nodes if c["name"] != start["city_name"]]
-        order = [first_city] + _two_opt(rest)
+        order = _nearest_order([first_city] + rest, 0)
         start_reason = f"你从 {start['city_name']} 出发,直接从该城开始最方便"
     elif start:
         nearest = min(city_nodes, key=lambda c: _haversine_km(start, c))
-        order = [nearest] + _two_opt([c for c in city_nodes if c["name"] != nearest["name"]])
+        order = _nearest_order(city_nodes, city_nodes.index(nearest))
         start_reason = (f"出发地 {start['city_name']} 不在行程中,"
                         f"建议从最近的 {nearest['name']} 开始(直线约 {round(_haversine_km(start, nearest))}km)")
     else:
-        order = _two_opt(city_nodes)
+        order = _nearest_order(city_nodes, 0)
         start_reason = "未填出发地,按城市位置就近开始(建议补充出发地更精准)"
 
     return {
@@ -1276,24 +1334,20 @@ def _chunk_foods(chunk: list) -> dict:
 
 
 def _roadtrip_plan(name: str, summary: str, order: list, style: str, close_loop: bool = True, days: int = 5) -> dict:
-    legs = _route_legs(order)
-    # 环线闭环:终点返回起点(构成真正的"环")
-    if close_loop and len(order) >= 2:
-        first, last = order[0], order[-1]
-        km = _haversine_km(last, first) * ROAD_FACTOR
-        legs.append({
-            "from": last["name"], "from_city": last["city_name"],
-            "to": first["name"], "to_city": first["city_name"],
-            "from_lng": last["lng"], "from_lat": last["lat"],
-            "to_lng": first["lng"], "to_lat": first["lat"],
-            "km": round(km), "hours": round(km / HIGHWAY_KMH, 1),
-            "closing": True,
-        })
+    from ..road_schedule import drive_speed, return_stops, schedule_roadtrip
+    returns = return_stops(order, close_loop)
+    legs = _route_legs(order + returns)
+    if returns:
+        first = returns[0]
+        legs[-len(returns)]["closing"] = True
+    if order[0].get("loop_home"):
+        legs[0]["connector"] = "outbound"
+        if returns:
+            legs[-1]["connector"] = "inbound"
     total_km = sum(l["km"] for l in legs)
-    from ..road_schedule import schedule_roadtrip
     scheduled, unscheduled, required_days, speed = schedule_roadtrip(order, style, days, close_loop)
     for leg in legs:
-        leg["hours"] = round(leg["km"] / speed, 1)
+        leg["hours"] = round(leg["km"] / drive_speed(speed, leg.get("connector")), 1)
         leg["travel_h"] = leg["hours"]
         leg["transport"] = {"driving": f"自驾约 {leg['km']}km / {leg['hours']}h", "recommend": "自驾（估算）"}
     total_h = round(sum(l["hours"] for l in legs), 1)
@@ -1302,7 +1356,8 @@ def _roadtrip_plan(name: str, summary: str, order: list, style: str, close_loop:
     tips = [f"全程约 {total_km}km,累计驾驶约 {total_h}h(直线距离×1.4 估算,实际以导航为准)"]
     if unscheduled:
         tips.append(f"⚠️ 当前 {days} 天放不下完整路线；按当前节奏估算至少需 {required_days} 天。剩余安排单列备选，地图为完整参考路线，不能视为已完成闭环。")
-    tips.append(f"每日驾驶上限按风格预留，路况按约 {speed:g}km/h 估算；山区天气、停车与预约仍需复核")
+    rates = f"接驳约 {HIGHWAY_KMH}km/h，环内" if order[0].get("loop_home") else ""
+    tips.append(f"每日驾驶上限按风格预留，{rates}约 {speed:g}km/h 估算；山区天气、停车与预约仍需复核")
     if close_loop and len(order) >= 2:
         tips.append(f"🔁 {'参考路线设有返程，当前天数尚未完成' if unscheduled else '已为返程预留时间'}：返回「{first['name']}」({first['city_name']})")
     if len(cities) > 1:
@@ -1312,23 +1367,25 @@ def _roadtrip_plan(name: str, summary: str, order: list, style: str, close_loop:
             "route_incomplete": bool(unscheduled)}
 
 
-def _time_first_roadtrip(order, style, close_loop, days):
+def _time_first_roadtrip(order, style, close_loop, days, first_spot_id=None):
     """Offer an explicitly reduced, finishable alternative; never delete cart choices."""
-    from ..road_schedule import schedule_roadtrip
+    from ..road_schedule import return_stops, schedule_roadtrip
     chosen = list(order)
     deferred = []
     _, _, original_days, _ = schedule_roadtrip(chosen, style, days, close_loop, details=False)
-    while len([s for s in chosen if s.get("id") != -1]) > 1:
+    minimum = 2 if first_spot_id is not None else 1
+    while sum(s.get("id") != -1 for s in chosen) > minimum:
         _, pending, _, _ = schedule_roadtrip(chosen, style, days, close_loop, details=False)
         if not pending:
             break
         candidates = []
         for index, spot in enumerate(chosen):
-            if spot.get("id") == -1:
+            if spot.get("id") in (-1, first_spot_id):
                 continue
             trial = chosen[:index] + chosen[index + 1:]
             _, _, needed, _ = schedule_roadtrip(trial, style, days, close_loop, details=False)
-            distance = _tour_len(trial) if close_loop else sum(_haversine_km(a, b) for a, b in zip(trial, trial[1:]))
+            path = trial + return_stops(trial, close_loop)
+            distance = sum(_haversine_km(a, b) for a, b in zip(path, path[1:]))
             quality = (spot.get("rating") or 4.0) + (0.5 if spot.get("grade") == "5A" else 0)
             candidates.append(((needed, distance, quality), index))
         _, remove = min(candidates)
@@ -1376,18 +1433,26 @@ def roadtrip_plan(req: RoadtripRequest):
 
     start = _resolve_start(req.start_city)
     max_rating_idx = max(range(len(spots)), key=lambda i: spots[i]["rating"])
-    if start:
-        # 出发地固定在起点,2-opt 对全程(含出发/返回段)优化
-        base = _two_opt([start] + _nearest_order(spots))
-        b_order = _two_opt([start] + _nearest_order(spots, max_rating_idx))
-        c_order = [start] + list(reversed(base[1:])) if len(base) > 1 else base
+    origin = [start] if start else []
+    if req.first_spot_id is not None:
+        first = next((i for i, s in enumerate(spots) if s["id"] == req.first_spot_id), None)
+        if first is None:
+            raise HTTPException(400, "环线起点须在已选景点中")
+        if req.start_city.strip() and not start:
+            raise HTTPException(400, "请选择已收录的出发城市")
+        if start:
+            start["loop_home"] = True
+        circuit = _two_opt(_nearest_order(spots, first))
+        base = origin + circuit
+        b_order = base
+        c_order = origin + circuit[:1] + list(reversed(circuit[1:]))
     else:
-        base = _two_opt(_nearest_order(spots))
-        b_order = _two_opt(_nearest_order(spots, max_rating_idx))
-        c_order = list(reversed(base))
+        base = _two_opt(origin + _nearest_order(spots))
+        b_order = _two_opt(origin + _nearest_order(spots, max_rating_idx))
+        c_order = [start] + list(reversed(base[1:])) if start else list(reversed(base))
     fallback = [
         _roadtrip_plan("A | 顺路串联", "最近邻与局部优化减少绕路，驾驶和游玩共同占用每日预算", base, req.style, req.close_loop, req.days),
-        _time_first_roadtrip(b_order, req.style, req.close_loop, req.days),
+        _time_first_roadtrip(b_order, req.style, req.close_loop, req.days, req.first_spot_id),
         _roadtrip_plan("C | 反向游览", "反向游览，比较不同抵达顺序与住宿落点", c_order, req.style, req.close_loop, req.days),
     ]
     source = "本地规划（自驾估算）"
