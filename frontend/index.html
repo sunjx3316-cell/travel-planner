@@ -14,14 +14,22 @@
   <link rel="stylesheet" href="/css/style.css?v=1.0.1">
   <link rel="stylesheet" href="/css/rail.css?v=1.0.1">
   <link rel="stylesheet" href="/css/mode.css?v=1.2.0">
+  <link rel="stylesheet" href="/css/workspace.css?v=2">
   <script src="/assets/echarts.min.js"></script>
 </head>
 <body>
-  <header>
-    <div class="brand">🧭 旅行智规 <span class="version">v1.2.0</span></div>
-    <div class="sub">开局一张中国地图,选出你想去的地方</div>
-    <button id="install-app" class="install-app" type="button" hidden>安装到桌面</button>
-    <button type="button" class="badge mode-badge" id="mode-badge" aria-haspopup="dialog">加载中...</button>
+  <header class="app-bar">
+    <div class="brand"><svg viewBox="0 0 38 38" aria-hidden="true"><rect width="38" height="38" rx="12" fill="currentColor"/><path d="M6 26 15 12l5 8 4-6 8 12" stroke="white" stroke-linejoin="round" stroke-linecap="round" fill="none" stroke-width="2.6"/><circle cx="25" cy="9" r="3" fill="#ffad60"/><path d="M10 29h18" stroke="white" stroke-linecap="round" stroke-width="1.6"/></svg>旅行智规</div>
+    <nav class="tabs" aria-label="主导航">
+      <button data-tab="cities" class="active"><i data-icon="compass"></i>探索目的地</button>
+      <button data-tab="cart"><i data-icon="calendar"></i>行程规划<span id="cart-count" hidden>0</span></button>
+      <button type="button" data-action="rail" onclick="TravelRail.open()"><i data-icon="train"></i>铁路交通</button>
+      <button data-tab="trip"><i data-icon="case"></i>我的行程</button>
+    </nav>
+    <div class="account">
+      <button id="install-app" class="install-app" type="button" hidden>安装到桌面</button>
+      <button type="button" class="badge mode-badge" id="mode-badge" aria-haspopup="dialog">加载中…</button>
+    </div>
   </header>
 
   <main>
@@ -48,15 +56,16 @@
     </section>
 
     <section class="side-panel">
-      <nav class="tabs">
-        <button data-tab="cities" class="active">🏙 城市</button>
-        <button data-tab="spots">🏞 景区</button>
-        <button data-tab="loops">🗺 环线</button>
-        <button type="button" data-action="rail" onclick="TravelRail.open()">🚆 铁路</button>
-        <button data-tab="cart">🛒 清单 <span id="cart-count" class="count">0</span></button>
-        <button data-tab="plans">🗺 方案</button>
-        <button data-tab="trip">📌 我的行程</button>
-      </nav>
+      <div id="explore-head" class="pane-head">
+        <label class="place-search"><i data-icon="search"></i><input id="place-query" type="search" autocomplete="off" aria-label="搜索目的地" placeholder="搜索城市、景点或环线" oninput="searchDestinations(this.value)"></label>
+        <div class="segments" id="discover-tabs">
+          <button data-go="cities" class="active" onclick="browseCities()">城市探索</button>
+          <button data-go="loops" onclick="browseLoops()">自驾环线</button>
+        </div>
+      </div>
+      <div id="plan-tabs" class="pane-head" hidden>
+        <div class="segments"><button data-go="cart" onclick="goPlanning('cart')">想去清单</button><button data-go="plans" onclick="goPlanning('plans')">行程方案</button></div>
+      </div>
       <div id="planning-progress" role="status" class="planning-progress" hidden></div>
 
       <div id="tab-cities" class="tab-pane active"></div>
@@ -65,18 +74,19 @@
       <div id="tab-cart" class="tab-pane"></div>
       <div id="tab-plans" class="tab-pane"></div>
       <div id="tab-trip" class="tab-pane"></div>
+      <div class="selection-bar" id="selection" hidden>
+        <div id="selection-info" role="status"></div>
+        <button class="btn primary" onclick="goPlanning('cart')">开始规划 <i data-icon="arrow"></i></button>
+      </div>
     </section>
   </main>
 
-  <footer>
-    数据来源:本地种子数据与高德 POI；评价与图片仅接入已授权或用户提交的内容，并标注来源与更新时间。
-    本项目仅用于个人学习演示。
-  </footer>
 
   <!-- 版本参数让已安装 PWA 的旧脚本缓存失效，确保逻辑更新立即生效。 -->
   <script src="/js/mode.js?v=1.2.0"></script>
-  <script src="/js/app.js?v=1.2.0"></script>
-  <script src="/js/workshop.js?v=1.0.1"></script>
-  <script src="/js/rail.js?v=1.0.1"></script>
+  <script src="/js/explore.js?v=2"></script>
+  <script src="/js/app.js?v=2"></script>
+  <script src="/js/workshop.js?v=2"></script>
+  <script src="/js/rail.js?v=2"></script>
 </body>
 </html>

@@ -1,14 +1,16 @@
-const CACHE_NAME = "travel-planner-shell-v1.1.0";
+const CACHE_NAME = "travel-planner-shell-workspace-2";
 const APP_SHELL = [
   "/",
   "/index.html",
   "/css/style.css?v=1.0.1",
-  "/js/app.js?v=1.1.0",
-  "/js/mode.js?v=1.1.0",
-  "/css/mode.css?v=1.1.0",
-  "/js/workshop.js?v=1.0.1",
+  "/css/workspace.css?v=2",
+  "/js/explore.js?v=2",
+  "/js/app.js?v=2",
+  "/js/mode.js?v=1.2.0",
+  "/css/mode.css?v=1.2.0",
+  "/js/workshop.js?v=2",
   "/css/rail.css?v=1.0.1",
-  "/js/rail.js?v=1.0.1",
+  "/js/rail.js?v=2",
   "/site.webmanifest",
   "/assets/app-icon.svg",
   "/assets/echarts.min.js",
